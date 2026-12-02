@@ -1,0 +1,31 @@
+#pragma once
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* Win32 x86, __cdecl. All pointers passed to an event expire on return.
+   Subscribe by returning the OR of desired event bits from lego_mod_init_v1.
+   Call send only on the dispatch thread during a callback. Consumers can edit
+   the caller-owned bytes and return nonzero to consume a custom message. */
+enum LegoEvent { LEGO_READY=1, LEGO_DEVICE_CREATED=2, LEGO_DEVICE_RESET=4,
+    LEGO_LEVEL_ENTER=8, LEGO_LEVEL_LEAVE=16, LEGO_CLOCK_CHANGED=32,
+    LEGO_PRESENT=64, LEGO_MESSAGE=128, LEGO_SIMULATION_TICK=256, LEGO_BEFORE_PLAYER_INPUT=512 };
+/* Host only, before authoritative input is applied and published. value is the player slot. */
+typedef struct LegoPlayerInput { uint32_t held, pressed; uint8_t analog_x, analog_y, aim_x, aim_y; } LegoPlayerInput;
+typedef struct LegoMessage {
+    const char *topic;
+    void *bytes;
+    uint32_t size;
+} LegoMessage;
+typedef struct LegoApiV1 {
+    uint32_t version, size;
+    int (__cdecl *send)(const char *topic, void *bytes, uint32_t size);
+} LegoApiV1;
+/* value is a level id, observed simulation clock, or borrowed D3D9 device
+   according to event type. LEGO_BEFORE_PLAYER_INPUT supplies the player slot
+   and a message containing writable LegoPlayerInput. */
+__declspec(dllexport) uint32_t __cdecl lego_mod_init_v1(const LegoApiV1 *api);
+__declspec(dllexport) int __cdecl lego_mod_event_v1(uint32_t event, uintptr_t value, const LegoMessage *message);
+#ifdef __cplusplus
+}
+#endif
