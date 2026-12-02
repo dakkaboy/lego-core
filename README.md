@@ -12,7 +12,7 @@ cmake --build build --config Release
 cmake --install build --config Release --prefix build/package
 ```
 
-With the game closed, back up any existing d3d9.dll and copy the package beside LEGOCloneWars.exe. Open lego-core-settings.exe to preview installed mods and see the last startup report. Settings apply at the next launch. Installing the core alone adds no mod pages. Multiplayer and graphics mods are installed separately. [Co-op project](https://github.com/dakkaboy/lego-network-coop)
+With the game closed, back up any existing d3d9.dll and copy the package beside LEGOCloneWars.exe. Use the game menu for mod settings. The loader records dependency checks and load results in lego-core-status.ini beside the game. Settings apply at the next launch. Installing the core alone adds no mod pages. Multiplayer and graphics mods are installed separately. [Co-op project](https://github.com/dakkaboy/lego-network-coop)
 
 ## Write a mod
 
