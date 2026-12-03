@@ -4,7 +4,9 @@ A Windows x86 mod loader for LEGO Star Wars III: The Clone Wars. The game loads 
 
 ## Build and install
 
-Use Zig 0.17.1, CMake 3.21 or later, and Visual Studio 2022 with the x86 C++ toolchain and Windows SDK.
+Use Rust with the `i686-pc-windows-msvc` target, CMake 3.21 or later, and Visual Studio 2022 with the x86 C++ toolchain and Windows SDK.
+
+The runtime is written in Rust. It forwards the Win32 Direct3D exports, loads and checks mods, dispatches events, and adapts the game’s native menu and simulation hooks.
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32
@@ -16,21 +18,23 @@ With the game closed, back up any existing d3d9.dll and copy the package beside 
 
 ## Write a mod
 
-Place a Win32 DLL and a mod.ini in `mods/<your-mod>/`. For example:
+Place a Win32 DLL directly in `mods/` or in its own subfolder. Include [lego_mod_descriptor.h](include/lego_mod_descriptor.h) and define one metadata record in the DLL:
 
-```ini
-[Mod]
-Id=example
-Version=1.0.0
-Api=1
-Library=example.dll
+```c
+LEGO_MOD_DEFINE_V1({
+    LEGO_MOD_DESCRIPTOR_V1_MAGIC, sizeof(LegoModDescriptorV1),
+    1, 1, LEGO_MOD_NATIVE, 0, 0,
+    "example", "1.0.0", "", "", ""
+});
 ```
+
+The loader reads this record before loading the DLL. It records malformed metadata, unsupported APIs, and missing dependencies in `lego-core-status.ini`. A subfolder can contain one DLL with a descriptor and any number of DLLs without descriptors. In `lego-core.ini`, add `example=0` under `[Mods]` to disable this mod.
 
 Export the two functions declared in [lego_mod.h](include/lego_mod.h). Return your event mask during initialization. Events cover presentation, device creation and reset, observed level changes, simulation ticks and synchronous messages. The multiplayer adapter also provides a host-side input filter. Event payloads are borrowed for the duration of a callback.
 
-Use Requires for comma-separated mod IDs or exact versions such as example@1.0.0. Conflicts declares incompatible mods. ExclusiveHooks names hook sites that only one mod may own. Set Enabled=0 to skip a mod.
+The last three descriptor fields list required mods, conflicting mods, and exclusive hook sites. Use comma-separated IDs and `id@version` for dependencies that require an exact version. To add a title-menu page, set the `LEGO_MOD_MENU_SELF` flag and export `lego_menu_init_v1` from the same DLL. [Menu API](include/lego_menu.h)
 
-To add a title-menu page, set MenuLibrary to the name of a DLL in the same folder and export lego_menu_init_v1. Register a callback for the page title and up to five controls. The game handles navigation and Back. [Menu API](include/lego_menu.h)
+Existing mods can keep `mods/<your-mod>/mod.ini` with `Id`, `Version`, `Api`, and `Library` in the `[Mod]` section. The loader uses this file when no DLL in that subfolder has a descriptor. For a separate menu DLL, name it in `LegoModDescriptorWithMenuV1` or keep the legacy `MenuLibrary` option.
 
 ## Verify compatibility
 

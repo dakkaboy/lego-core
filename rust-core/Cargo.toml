@@ -1,0 +1,15 @@
+[package]
+name = "lego-core-runtime"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "d3d9"
+crate-type = ["cdylib", "staticlib"]
+
+[features]
+compat-api = []
+
+[profile.release]
+panic = "abort"
