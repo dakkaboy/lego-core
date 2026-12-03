@@ -11,3 +11,5 @@ mod game_menu;
 mod game_patch;
 mod loader;
 mod model;
+
+mod settings;

@@ -1,4 +1,4 @@
-use crate::{descriptor, events};
+use crate::{descriptor, events, settings};
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs::{self, DirEntry};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -11,20 +11,6 @@ const REPARSE_POINT: u32 = 0x400;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn GetPrivateProfileStringW(
-        section: *const u16,
-        key: *const u16,
-        default: *const u16,
-        value: *mut u16,
-        capacity: u32,
-        file: *const u16,
-    ) -> u32;
-    fn GetPrivateProfileIntW(
-        section: *const u16,
-        key: *const u16,
-        default: i32,
-        file: *const u16,
-    ) -> u32;
     fn LoadLibraryW(path: *const u16) -> usize;
     fn GetProcAddress(module: usize, name: *const core::ffi::c_char) -> usize;
     fn FreeLibrary(module: usize) -> i32;
@@ -34,48 +20,6 @@ unsafe extern "system" {
 
 pub(super) fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
     value.as_ref().encode_wide().chain([0]).collect()
-}
-
-struct Profile(Vec<u16>);
-
-impl Profile {
-    fn new(path: &Path) -> Self {
-        Self(wide(path))
-    }
-
-    fn text<const CAPACITY: usize>(
-        &self,
-        section: &str,
-        key: &str,
-        default: &str,
-    ) -> Option<String> {
-        let mut output = [0; CAPACITY];
-        let count = unsafe {
-            GetPrivateProfileStringW(
-                wide(section).as_ptr(),
-                wide(key).as_ptr(),
-                wide(default).as_ptr(),
-                output.as_mut_ptr(),
-                CAPACITY as u32,
-                self.0.as_ptr(),
-            )
-        } as usize;
-        if count >= CAPACITY - 1 {
-            return None;
-        }
-        String::from_utf16(&output[..count]).ok()
-    }
-
-    fn int(&self, section: &str, key: &str, default: i32) -> i32 {
-        unsafe {
-            GetPrivateProfileIntW(
-                wide(section).as_ptr(),
-                wide(key).as_ptr(),
-                default,
-                self.0.as_ptr(),
-            ) as i32
-        }
-    }
 }
 
 fn dll_name(name: &OsStr) -> bool {
@@ -121,7 +65,6 @@ struct Candidate {
     hooks: String,
     enabled: bool,
     active: bool,
-    legacy: bool,
     graphics_events: bool,
     graphics_transport: bool,
     status: Option<&'static str>,
@@ -145,7 +88,6 @@ impl Candidate {
             hooks: String::new(),
             enabled: false,
             active: false,
-            legacy: false,
             graphics_events: false,
             graphics_transport: false,
             status: None,
@@ -161,16 +103,14 @@ impl Candidate {
         }
     }
 
-    fn configure(&mut self, config: &Profile) {
+    fn configure(&mut self) {
         let eligible = match self.kind {
-            Kind::Multiplayer => config.int("Mods", "Multiplayer", 1) != 0,
+            Kind::Multiplayer => settings::get("Mods", "Multiplayer", 1) != 0,
             Kind::Graphics => {
-                let dlaa = config
-                    .text::<32>("Graphics", "Mode", "Off")
-                    .is_some_and(|mode| mode.eq_ignore_ascii_case("DLAA"));
+                let dlaa = settings::get("Graphics", "Mode", 0) == 1;
                 self.graphics_transport = dlaa
                     || (self.graphics_events
-                        && (config.int("Graphics", "ColorGrade", 0) > 0
+                        && (settings::get("Graphics", "ColorGrade", 0) > 0
                             || [
                                 "RayTracedContactShadows",
                                 "RayTracedBounce",
@@ -179,7 +119,7 @@ impl Candidate {
                                 "Borderless",
                             ]
                             .iter()
-                            .any(|key| config.int("Graphics", key, 0) != 0)));
+                            .any(|key| settings::get("Graphics", key, 0) != 0)));
                 dlaa || self.graphics_events
             }
             _ => true,
@@ -208,7 +148,7 @@ impl Candidate {
         self.reject(status, "");
     }
 
-    fn from_descriptor(path: PathBuf, section: String, config: &Profile) -> Option<Self> {
+    fn from_descriptor(path: PathBuf, section: String) -> Option<Self> {
         let mut candidate = Self::new(section);
         let desc = match descriptor::read(&path) {
             descriptor::Outcome::Found(desc) => desc,
@@ -237,7 +177,7 @@ impl Candidate {
             2 => Kind::Graphics,
             _ => Kind::Unknown,
         };
-        candidate.enabled = config.int("Mods", &desc.id, 1) != 0;
+        candidate.enabled = settings::get("Mods", &desc.id, 1) != 0;
         candidate.id = desc.id;
         candidate.version = desc.version;
         candidate.api = desc.api.to_string();
@@ -246,51 +186,7 @@ impl Candidate {
         candidate.hooks = desc.hooks;
         candidate.priority = desc.priority;
         candidate.graphics_events = desc.graphics_events;
-        candidate.configure(config);
-        Some(candidate)
-    }
-
-    fn from_legacy(dir: &Path, section: String, config: &Profile) -> Option<Self> {
-        let manifest = dir.join("mod.ini");
-        if !regular(&manifest) {
-            return None;
-        }
-        let profile = Profile::new(&manifest);
-        let mut candidate = Self::new(section);
-        let (Some(id), Some(version), Some(api), Some(requires), Some(conflicts), Some(hooks)) = (
-            profile.text::<128>("Mod", "Id", &candidate.section),
-            profile.text::<64>("Mod", "Version", "?"),
-            profile.text::<32>("Mod", "Api", "1"),
-            profile.text::<512>("Mod", "Requires", ""),
-            profile.text::<512>("Mod", "Conflicts", ""),
-            profile.text::<512>("Mod", "ExclusiveHooks", ""),
-        ) else {
-            candidate.reject("invalid-manifest", "");
-            return Some(candidate);
-        };
-        candidate.id = id;
-        candidate.version = version;
-        candidate.api = api;
-        candidate.requires = requires;
-        candidate.conflicts = conflicts;
-        candidate.hooks = hooks;
-        candidate.library = profile
-            .text::<260>("Mod", "Library", "")
-            .and_then(|name| dll_child(dir, &name));
-        candidate.menu = profile
-            .text::<260>("Mod", "MenuLibrary", "")
-            .and_then(|name| dll_child(dir, &name));
-        candidate.kind = match profile.text::<32>("Mod", "Type", "Native").as_deref() {
-            Some("Native") => Kind::Native,
-            Some("Multiplayer") => Kind::Multiplayer,
-            Some("Graphics") => Kind::Graphics,
-            _ => Kind::Unknown,
-        };
-        candidate.enabled = profile.int("Mod", "Enabled", 1) != 0;
-        candidate.priority = profile.int("Mod", "Priority", 0);
-        candidate.legacy = true;
-        candidate.graphics_events = profile.int("Mod", "Events", 0) != 0;
-        candidate.configure(config);
+        candidate.configure();
         Some(candidate)
     }
 }
@@ -309,7 +205,7 @@ fn list(path: &Path) -> Vec<DirEntry> {
     entries
 }
 
-fn discover(root: &Path, config: &Profile) -> (Vec<Candidate>, Vec<String>) {
+fn discover(root: &Path) -> (Vec<Candidate>, Vec<String>) {
     let mut candidates = Vec::new();
     let mut overflow = Vec::new();
     for entry in list(&root.join("mods")) {
@@ -328,7 +224,7 @@ fn discover(root: &Path, config: &Profile) -> (Vec<Candidate>, Vec<String>) {
             let mut found = list(&path).into_iter().filter_map(|dll| {
                 let file = dll.path();
                 if dll_name(&dll.file_name()) && regular(&file) {
-                    Candidate::from_descriptor(file, section.clone(), config)
+                    Candidate::from_descriptor(file, section.clone())
                 } else {
                     None
                 }
@@ -340,10 +236,10 @@ fn discover(root: &Path, config: &Profile) -> (Vec<Candidate>, Vec<String>) {
                     Some(candidate)
                 }
                 (Some(candidate), None) => Some(candidate),
-                (None, _) => Candidate::from_legacy(&path, section, config),
+                (None, _) => None,
             }
         } else if metadata.is_file() && dll_name(&entry.file_name()) {
-            Candidate::from_descriptor(path, section, config)
+            Candidate::from_descriptor(path, section)
         } else {
             None
         };
@@ -399,7 +295,7 @@ fn check_conflicts(candidates: &mut [Candidate]) {
 
 pub(super) struct Bridge {
     pub prepare_multiplayer: fn(),
-    pub menu: fn(usize, &[u16]) -> bool,
+    pub menu: fn(usize) -> bool,
 }
 
 pub(super) struct GraphicsTransport {
@@ -478,7 +374,7 @@ impl Loader<'_> {
                     return "load-failed";
                 }
                 let status = register_events(module, c);
-                if !matches!(status, "loaded" | "loaded-legacy") {
+                if status != "loaded" {
                     close(module);
                 }
                 status
@@ -526,12 +422,12 @@ impl Loader<'_> {
         let c = &mut candidates[at];
         let status = c.status.unwrap_or_else(|| self.attempt(c));
         c.status = Some(status);
-        let ok = matches!(status, "loaded" | "loaded-legacy" | "ready");
+        let ok = matches!(status, "loaded" | "ready");
         c.state = if ok { State::Loaded } else { State::Failed };
         ok
     }
 
-    fn load_menu(&self, c: &Candidate, config: &Profile) {
+    fn load_menu(&self, c: &Candidate) {
         let Some(path) = &c.menu else {
             return;
         };
@@ -553,8 +449,8 @@ impl Loader<'_> {
         if module == 0 {
             return;
         }
-        let attach = export(module, c"lego_menu_init_v1");
-        if attach == 0 || !(self.bridge.menu)(attach, &config.0) {
+        let attach = export(module, c"lego_menu_init_v2");
+        if attach == 0 || !(self.bridge.menu)(attach) {
             close(module);
         }
     }
@@ -563,9 +459,6 @@ impl Loader<'_> {
 fn register_events(module: usize, c: &Candidate) -> &'static str {
     let init = export(module, c"lego_mod_init_v1");
     let event = export(module, c"lego_mod_event_v1");
-    if init == 0 && event == 0 && c.legacy && c.kind == Kind::Native {
-        return "loaded-legacy";
-    }
     if init == 0 || event == 0 {
         return "missing-entry";
     }
@@ -598,11 +491,11 @@ fn close(module: usize) {
 
 fn report(root: &Path, name: &str, candidates: &[Candidate], overflow: &[String]) {
     use std::fmt::Write;
-    let mut ini = String::new();
+    let mut report = String::new();
     for c in candidates {
         let _ = write!(
-            ini,
-            "[{}]\r\nId={}\r\nVersion={}\r\nApi={}\r\nStatus={}\r\nDetail={}\r\n",
+            report,
+            "{}\tid={}\tversion={}\tapi={}\tstatus={}\tdetail={}\n",
             c.section,
             c.id,
             c.version,
@@ -612,7 +505,7 @@ fn report(root: &Path, name: &str, candidates: &[Candidate], overflow: &[String]
         );
     }
     for section in overflow {
-        let _ = write!(ini, "[{section}]\r\nStatus=capacity\r\n");
+        let _ = writeln!(report, "{section}\tstatus=capacity");
     }
     let mut temp = [0; MAX_PATH];
     let path = wide(root);
@@ -623,24 +516,19 @@ fn report(root: &Path, name: &str, candidates: &[Candidate], overflow: &[String]
     let path = PathBuf::from(OsString::from_wide(
         &temp[..temp.iter().position(|&v| v == 0).unwrap_or(MAX_PATH)],
     ));
-    let bytes: Vec<u8> = std::iter::once(0xfeff)
-        .chain(ini.encode_utf16())
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    if fs::write(&path, bytes).is_err()
+    if fs::write(&path, report).is_err()
         || unsafe { MoveFileExW(temp.as_ptr(), wide(root.join(name)).as_ptr(), 1) } == 0
     {
         let _ = fs::remove_file(path);
     }
 }
 
-pub(super) fn force_on12(root: &Path) -> bool {
-    Profile::new(&root.join("lego-core.ini")).int("Graphics", "D3D9On12", 0) == 1
+pub(super) fn force_on12() -> bool {
+    settings::get("Graphics", "D3D9On12", 0) == 1
 }
 
 pub(super) fn load_mods(root: &Path, preview: bool, bridge: &Bridge) -> Loaded {
-    let config = Profile::new(&root.join("lego-core.ini"));
-    let (mut candidates, overflow) = discover(root, &config);
+    let (mut candidates, overflow) = discover(root);
     for candidate in &mut candidates {
         candidate.preflight();
     }
@@ -663,13 +551,13 @@ pub(super) fn load_mods(root: &Path, preview: bool, bridge: &Bridge) -> Loaded {
                 .map(|c| c.id.clone()),
         );
         for candidate in &candidates {
-            loader.load_menu(candidate, &config);
+            loader.load_menu(candidate);
         }
     }
     let name = if loader.preview {
-        "lego-core-preview.ini"
+        "lego-core-preview.log"
     } else {
-        "lego-core-status.ini"
+        "lego-core-status.log"
     };
     report(root, name, &candidates, &overflow);
     loader.loaded
@@ -704,7 +592,7 @@ pub(crate) fn test_preflight() -> bool {
     let mut loader = Loader {
         bridge: &Bridge {
             prepare_multiplayer: || unreachable!(),
-            menu: |_, _| unreachable!(),
+            menu: |_| unreachable!(),
         },
         preview: true,
         loaded: Loaded::default(),

@@ -25,12 +25,6 @@ const DIRECT3D_CREATE_DEVICE_SLOT: usize = 16;
 unsafe extern "system" {
     fn GetModuleHandleA(module: *const c_char) -> usize;
     fn GetEnvironmentVariableA(name: *const c_char, output: *mut u8, capacity: u32) -> u32;
-    fn GetPrivateProfileIntW(
-        section: *const u16,
-        key: *const u16,
-        default: i32,
-        path: *const u16,
-    ) -> u32;
 }
 
 pub(crate) fn supported() -> bool {
@@ -161,20 +155,13 @@ unsafe extern "system" fn create_device(
     unsafe { native(api, adapter, kind, window, flags, parameters, device) }
 }
 
-pub(crate) fn background_device(api: usize, config: &[u16]) {
+pub(crate) fn background_device(api: usize) {
     if api == 0 {
         return;
     }
     let windowed = read_env::<8>(c"CLONEWARS_BACKGROUND_CAPTURE")
         .is_some_and(|(value, length)| length == 1 && value[0] == b'1')
-        || unsafe {
-            GetPrivateProfileIntW(
-                crate::loader::wide("Display").as_ptr(),
-                crate::loader::wide("Windowed").as_ptr(),
-                -1,
-                config.as_ptr(),
-            ) == 1
-        };
+        || crate::settings::get("Display", "Windowed", 0) == 1;
     if !windowed {
         return;
     }

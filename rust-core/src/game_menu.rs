@@ -7,7 +7,7 @@ use std::ptr;
 use std::sync::{Mutex, OnceLock};
 
 type Callback = unsafe extern "C" fn(u32, u32, u32) -> *const c_char;
-type ProviderInit = unsafe extern "C" fn(*const u16, extern "C" fn(Option<Callback>) -> i32) -> i32;
+type ProviderInit = unsafe extern "C" fn(extern "C" fn(Option<Callback>) -> i32) -> i32;
 type Caption = unsafe extern "thiscall" fn(usize, *const c_char) -> usize;
 type Translate = unsafe extern "C" fn(*const c_char, *mut usize) -> *const c_char;
 type Initialize = unsafe extern "thiscall" fn(usize, usize);
@@ -213,7 +213,7 @@ fn label(page: usize, row: u32, activate: bool, language: u32) -> *const c_char 
     })
 }
 
-pub(crate) fn load_provider(address: usize, config: &[u16]) -> bool {
+pub(crate) fn load_provider(address: usize) -> bool {
     if REGISTRATION.with(|current| {
         let mut current = current.borrow_mut();
         if current.is_some() {
@@ -223,7 +223,7 @@ pub(crate) fn load_provider(address: usize, config: &[u16]) -> bool {
         true
     }) {
         let init: ProviderInit = unsafe { mem::transmute(address) };
-        let accepted = unsafe { init(config.as_ptr(), register) } != 0;
+        let accepted = unsafe { init(register) } != 0;
         let pending = REGISTRATION.with(|current| current.borrow_mut().take().unwrap());
         if accepted && !pending.is_empty() {
             let mut pages = PAGES.lock().unwrap();

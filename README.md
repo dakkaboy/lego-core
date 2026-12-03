@@ -15,7 +15,7 @@ cmake --build build --config Release
 cmake --install build --config Release --prefix build/package
 ```
 
-With the game closed, back up any existing d3d9.dll and copy the package beside LEGOCloneWars.exe. Use the game menu for mod settings. The loader records dependency checks and load results in lego-core-status.ini beside the game. Settings apply at the next launch. Installing the core alone adds no mod pages. Multiplayer and graphics mods are installed separately. [Co-op project](https://github.com/dakkaboy/lego-network-coop)
+With the game closed, back up any existing d3d9.dll and copy the package beside LEGOCloneWars.exe. Use the game menu for mod settings. The loader records dependency checks and load results in lego-core-status.log beside the game. Settings apply at the next launch. Installing the core alone adds no mod pages. Multiplayer and graphics mods are installed separately. [Co-op project](https://github.com/dakkaboy/lego-network-coop)
 
 ## Write a mod
 
@@ -29,18 +29,16 @@ LEGO_MOD_DEFINE_V1({
 });
 ```
 
-The loader reads this record before loading the DLL. It records malformed metadata, unsupported APIs, and missing dependencies in `lego-core-status.ini`. A subfolder can contain one DLL with a descriptor and any number of DLLs without descriptors. In `lego-core.ini`, add `example=0` under `[Mods]` to disable this mod.
+The loader reads this record before loading the DLL. It records malformed metadata, unsupported APIs, and missing dependencies in `lego-core-status.log`. A subfolder can contain one DLL with a descriptor and any number of DLLs without descriptors. Mod switches and graphics settings are stored per Windows user under `HKEY_CURRENT_USER\Software\LEGO Core\Star Wars III`.
 
 Export the two functions declared in [lego_mod.h](include/lego_mod.h). Return your event mask during initialization. Events cover presentation, device creation and reset, observed level changes, simulation ticks and synchronous messages. The multiplayer adapter also provides a host-side input filter. Event payloads are borrowed for the duration of a callback.
 
-The last three descriptor fields list required mods, conflicting mods, and exclusive hook sites. Use comma-separated IDs and `id@version` for dependencies that require an exact version. To add a title-menu page, set the `LEGO_MOD_MENU_SELF` flag and export `lego_menu_init_v1` from the same DLL. [Menu API](include/lego_menu.h)
-
-Existing mods can keep `mods/<your-mod>/mod.ini` with `Id`, `Version`, `Api`, and `Library` in the `[Mod]` section. The loader uses this file when no DLL in that subfolder has a descriptor. For a separate menu DLL, name it in `LegoModDescriptorWithMenuV1` or keep the legacy `MenuLibrary` option.
+The last three descriptor fields list required mods, conflicting mods, and exclusive hook sites. Use comma-separated IDs and `id@version` for dependencies that require an exact version. To add a title-menu page, set the `LEGO_MOD_MENU_SELF` flag and export `lego_menu_init_v2` from the same DLL. [Menu API](include/lego_menu.h)
 
 ### Package assets
 
 A loaded mod can ship files in `mods/assets/<mod-id>/`. The ID comes from the
-DLL descriptor or legacy manifest. For example, a mod with ID `custom-models`
+DLL descriptor. For example, a mod with ID `custom-models`
 can install `models/hero.glb`, `models/door.glb`, and their textures under that
 directory. A different mod can look them up by supplying the provider's ID.
 

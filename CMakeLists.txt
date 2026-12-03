@@ -28,7 +28,7 @@ add_custom_target(d3d9 ALL
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${rust_dll}" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/d3d9.dll"
     DEPENDS lego_core_runtime VERBATIM)
-set(rust_runtime kernel32 user32 ntdll userenv ws2_32 dbghelp synchronization libcmt libcpmt libvcruntime libucrt)
+set(rust_runtime advapi32 kernel32 user32 ntdll userenv ws2_32 dbghelp synchronization libcmt libcpmt libvcruntime libucrt)
 if(LEGO_CORE_COMPAT)
     set(compat_target "${CMAKE_CURRENT_BINARY_DIR}/cargo-compat")
     build_rust(lego_core_test_runtime "${compat_target}" d3d9.lib --features compat-api)
@@ -40,4 +40,4 @@ if(LEGO_CORE_COMPAT)
     target_link_libraries(lego-core-compat PRIVATE "${compat_target}/${rust_platform}/release/d3d9.lib" ${rust_runtime})
 endif()
 install(FILES "${rust_dll}" DESTINATION .)
-install(FILES lego-core.example.ini LICENSE DESTINATION .)
+install(FILES LICENSE DESTINATION .)

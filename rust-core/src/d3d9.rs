@@ -47,7 +47,6 @@ impl Drop for Startup {
 }
 
 struct Core {
-    root: Option<PathBuf>,
     on12: bool,
     mods: loader::Loaded,
 }
@@ -119,12 +118,12 @@ fn core() -> Option<&'static Core> {
             || (loader::Loaded::default(), false),
             |root| {
                 let mods = loader::load_mods(root, false, &BRIDGE);
-                let on12 = mods.graphics.is_some() || loader::force_on12(root);
+                let on12 = mods.graphics.is_some() || loader::force_on12();
                 game::ready(mods.multiplayer);
                 (mods, on12)
             },
         );
-        Core { root, mods, on12 }
+        Core { mods, on12 }
     }))
 }
 
@@ -195,8 +194,8 @@ extern "system" fn Direct3DCreate9(version: u32) -> usize {
     if api == 0 {
         return 0;
     }
-    if let Some(root) = core.root.as_ref().filter(|_| core.mods.multiplayer) {
-        game::background_device(api, &loader::wide(root.join("clonewars-display.ini")));
+    if core.mods.multiplayer {
+        game::background_device(api);
     }
     if let Some(graphics) = core.mods.graphics.as_ref().filter(|_| translated != 0) {
         let f = unsafe {

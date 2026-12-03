@@ -125,10 +125,10 @@ extern "C" fn second_page(option: u32, _: u32, _: u32) -> *const c_char {
         ptr::null()
     }
 }
-extern "C" fn first_provider(_: *const u16, register: Register) -> i32 {
+extern "C" fn first_provider(register: Register) -> i32 {
     register(Some(first_page))
 }
-extern "C" fn second_provider(_: *const u16, register: Register) -> i32 {
+extern "C" fn second_provider(register: Register) -> i32 {
     register(Some(second_page))
 }
 
@@ -140,7 +140,7 @@ extern "C" fn numbered_page<const INDEX: usize>(option: u32, _: u32, _: u32) -> 
     }
 }
 
-extern "C" fn more_pages(_: *const u16, register: Register) -> i32 {
+extern "C" fn more_pages(register: Register) -> i32 {
     register(Some(numbered_page::<0>))
         & register(Some(numbered_page::<1>))
         & register(Some(numbered_page::<2>))
@@ -179,10 +179,10 @@ fn caption_is(widget: usize, expected: &[u8]) -> bool {
 }
 
 fn synthetic_menu() -> bool {
-    if !game_menu::load_provider(first_provider as *const () as usize, &[0])
-        || !game_menu::load_provider(second_provider as *const () as usize, &[0])
-        || !game_menu::load_provider(more_pages as *const () as usize, &[0])
-        || game_menu::load_provider(first_provider as *const () as usize, &[0])
+    if !game_menu::load_provider(first_provider as *const () as usize)
+        || !game_menu::load_provider(second_provider as *const () as usize)
+        || !game_menu::load_provider(more_pages as *const () as usize)
+        || game_menu::load_provider(first_provider as *const () as usize)
     {
         return false;
     }
