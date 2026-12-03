@@ -6,7 +6,7 @@ use crate::{
 use std::ffi::{CStr, c_char};
 use std::ptr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering};
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -70,6 +70,8 @@ fn patch_protections() -> bool {
 
 static CAPTIONS: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
 static ARM: AtomicU32 = AtomicU32::new(0);
+static LABEL_LANGUAGE: AtomicU32 = AtomicU32::new(0);
+static SELECTED_INDEX: AtomicI32 = AtomicI32::new(-1);
 static MENU_ARGUMENT: AtomicUsize = AtomicUsize::new(0);
 static SOLO_TICK: AtomicUsize = AtomicUsize::new(0);
 
@@ -80,10 +82,16 @@ unsafe extern "thiscall" fn caption(widget: usize, text: *const c_char) -> usize
 }
 
 unsafe extern "C" fn translate(_: *const c_char, _: *mut usize) -> *const c_char {
-    c"NEW GAME".as_ptr()
+    if LABEL_LANGUAGE.load(Ordering::Relaxed) == 2 {
+        c"\xcd\xee\xe2".as_ptr()
+    } else {
+        c"NEW GAME".as_ptr()
+    }
 }
 extern "thiscall" fn rebuild(_: usize, _: u32, _: usize) {}
-extern "thiscall" fn select(_: usize, _: u32, _: i32, _: u32) {}
+extern "thiscall" fn select(_: usize, _: u32, index: i32, _: u32) {
+    SELECTED_INDEX.store(index, Ordering::Relaxed);
+}
 extern "thiscall" fn highlight(_: usize, _: u32, _: i32, _: u32, _: u32) {}
 extern "thiscall" fn old_init(_: usize, argument: usize) {
     MENU_ARGUMENT.store(argument, Ordering::Relaxed);
@@ -124,6 +132,21 @@ extern "C" fn second_provider(_: *const u16, register: Register) -> i32 {
     register(Some(second_page))
 }
 
+extern "C" fn numbered_page<const INDEX: usize>(option: u32, _: u32, _: u32) -> *const c_char {
+    if option == 0 {
+        [c"Third", c"Fourth", c"Fifth", c"Sixth"][INDEX].as_ptr()
+    } else {
+        ptr::null()
+    }
+}
+
+extern "C" fn more_pages(_: *const u16, register: Register) -> i32 {
+    register(Some(numbered_page::<0>))
+        & register(Some(numbered_page::<1>))
+        & register(Some(numbered_page::<2>))
+        & register(Some(numbered_page::<3>))
+}
+
 unsafe fn branch(address: usize, destination: usize, opcode: u8) {
     let displacement = (destination.wrapping_sub(address + 5) as u32).to_le_bytes();
     unsafe {
@@ -158,6 +181,7 @@ fn caption_is(widget: usize, expected: &[u8]) -> bool {
 fn synthetic_menu() -> bool {
     if !game_menu::load_provider(first_provider as *const () as usize, &[0])
         || !game_menu::load_provider(second_provider as *const () as usize, &[0])
+        || !game_menu::load_provider(more_pages as *const () as usize, &[0])
         || game_menu::load_provider(first_provider as *const () as usize, &[0])
     {
         return false;
@@ -227,7 +251,7 @@ fn synthetic_menu() -> bool {
         }
         ok
     };
-    check(
+    let navigation_ok = check(
         MENU_ARGUMENT.load(Ordering::Relaxed) == 0x1932,
         "native thiscall",
     ) && check(caption_is(widget(0), b"Mods"), "root title")
@@ -252,10 +276,54 @@ fn synthetic_menu() -> bool {
         )
         && check(caption_is(widget(1), b"First"), "restore directory title")
         && check(
+            game_menu::lego_menu_selected_v1(menu, widget(2)) == 1,
+            "open second provider",
+        )
+        && check(
+            game_menu::lego_menu_selected_v1(menu, widget(7)) == 1
+                && SELECTED_INDEX.load(Ordering::Relaxed) == 1,
+            "focus the provider after Back",
+        )
+        && check(
+            game_menu::lego_menu_selected_v1(menu, widget(6)) == 1
+                && caption_is(widget(1), b"Sixth")
+                && SELECTED_INDEX.load(Ordering::Relaxed) == 0,
+            "focus the first provider on the next page",
+        )
+        && check(
+            game_menu::lego_menu_selected_v1(menu, widget(0)) == 1
+                && caption_is(widget(1), b"First")
+                && SELECTED_INDEX.load(Ordering::Relaxed) == 0,
+            "focus the first provider on the previous page",
+        )
+        && check(
             game_menu::lego_menu_selected_v1(menu, widget(7)) == 1,
             "return to root",
         )
-        && check(caption_is(widget(0), b"Mods"), "restore root title")
+        && check(caption_is(widget(0), b"Mods"), "restore root title");
+    if !navigation_ok {
+        return false;
+    }
+    LABEL_LANGUAGE.store(2, Ordering::Relaxed);
+    unsafe {
+        memory::store::<u32>(widget(0) + 0x58, 0);
+        let init: unsafe extern "thiscall" fn(usize, usize) =
+            std::mem::transmute(called_target(game_address(0x76010f)));
+        init(menu, 0x1932);
+    }
+    check(
+        game_menu::lego_menu_selected_v1(menu, widget(0)) == 1,
+        "open localized list",
+    ) && check(
+        game_menu::lego_menu_selected_v1(menu, widget(6)) == 1,
+        "open localized second page",
+    ) && check(
+        caption_is(widget(0), b"\xcf\xf0\xe5\xe4\xfb\xe4\xf3\xf9\xe0\xff"),
+        "localized previous page label",
+    ) && check(
+        caption_is(widget(7), b"\xcd\xe0\xe7\xe0\xe4"),
+        "localized Back label",
+    )
 }
 
 fn synthetic_game() -> bool {
@@ -318,6 +386,18 @@ fn synthetic_game() -> bool {
 
 #[unsafe(no_mangle)]
 extern "C" fn lego_core_test_adapter() -> i32 {
+    if !crate::d3d9::test_startup_reentry() {
+        return 3;
+    }
+    if !crate::loader::test_preflight() {
+        return 4;
+    }
+    if !crate::assets::test_resolution() {
+        return 5;
+    }
+    if !crate::model::test_import() {
+        return 6;
+    }
     if !patch_protections() {
         return 1;
     }

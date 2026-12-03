@@ -2,6 +2,7 @@ use crate::{
     game, game_menu,
     loader::{self, Bridge},
 };
+use std::cell::Cell;
 use std::ffi::{CStr, OsString, c_char};
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -23,6 +24,27 @@ const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT: u32 = 2;
 static SYSTEM_DLL: AtomicUsize = AtomicUsize::new(0);
 static SYSTEM_LOAD: Mutex<()> = Mutex::new(());
 static CORE: OnceLock<Core> = OnceLock::new();
+thread_local! {
+    static INITIALIZING: Cell<bool> = const { Cell::new(false) };
+}
+
+struct Startup;
+
+impl Startup {
+    fn enter() -> Option<Self> {
+        if INITIALIZING.replace(true) {
+            None
+        } else {
+            Some(Self)
+        }
+    }
+}
+
+impl Drop for Startup {
+    fn drop(&mut self) {
+        INITIALIZING.set(false);
+    }
+}
 
 struct Core {
     root: Option<PathBuf>,
@@ -87,8 +109,11 @@ const BRIDGE: Bridge = Bridge {
     menu: game_menu::load_provider,
 };
 
-fn core() -> &'static Core {
-    CORE.get_or_init(|| {
+fn core() -> Option<&'static Core> {
+    // Init and READY callbacks may construct their own D3D9 object. Only the
+    // outer call should initialize the core or apply the game's device hooks.
+    let _startup = Startup::enter()?;
+    Some(CORE.get_or_init(|| {
         let root = entry_directory().filter(|_| game::supported());
         let (mods, on12) = root.as_ref().map_or_else(
             || (loader::Loaded::default(), false),
@@ -100,7 +125,7 @@ fn core() -> &'static Core {
             },
         );
         Core { root, mods, on12 }
-    })
+    }))
 }
 
 #[unsafe(no_mangle)]
@@ -147,20 +172,25 @@ fn create_on12(version: u32) -> usize {
     }
 }
 
+fn create_native(address: usize, version: u32) -> usize {
+    if address == 0 {
+        return 0;
+    }
+    let create: unsafe extern "system" fn(u32) -> usize = unsafe { std::mem::transmute(address) };
+    unsafe { create(version) }
+}
+
 #[unsafe(no_mangle)]
 extern "system" fn Direct3DCreate9(version: u32) -> usize {
     let original = resolve(c"Direct3DCreate9");
-    let core = core();
+    let Some(core) = core() else {
+        return create_native(original, version);
+    };
     let translated = if core.on12 { create_on12(version) } else { 0 };
     let api = if translated != 0 {
         translated
-    } else if original != 0 {
-        let f = unsafe {
-            std::mem::transmute::<usize, unsafe extern "system" fn(u32) -> usize>(original)
-        };
-        unsafe { f(version) }
     } else {
-        0
+        create_native(original, version)
     };
     if api == 0 {
         return 0;
@@ -178,6 +208,16 @@ extern "system" fn Direct3DCreate9(version: u32) -> usize {
     }
     crate::d3d_events::watch(api);
     api
+}
+
+#[cfg(feature = "compat-api")]
+pub(crate) fn test_startup_reentry() -> bool {
+    let Some(startup) = Startup::enter() else {
+        return false;
+    };
+    let nested = core().is_none() && Direct3DCreate9(0) == 0 && core().is_none();
+    drop(startup);
+    nested && CORE.get().is_none() && !INITIALIZING.get()
 }
 
 macro_rules! forward {

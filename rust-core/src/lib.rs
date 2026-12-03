@@ -1,3 +1,4 @@
+mod assets;
 #[cfg(feature = "compat-api")]
 mod compat;
 mod d3d9;
@@ -9,3 +10,4 @@ mod game_memory;
 mod game_menu;
 mod game_patch;
 mod loader;
+mod model;

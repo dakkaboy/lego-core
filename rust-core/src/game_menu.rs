@@ -106,10 +106,10 @@ impl MenuState {
         }
     }
 
-    fn localized(&self, english: &CStr, russian: &CStr, ansi: &[u8]) -> *const c_char {
+    fn localized(&self, english: &CStr, russian: &CStr, ansi: &CStr) -> *const c_char {
         match self.language {
             1 => russian.as_ptr(),
-            2 => ansi.as_ptr().cast(),
+            2 => ansi.as_ptr(),
             _ => english.as_ptr(),
         }
     }
@@ -118,7 +118,7 @@ impl MenuState {
         if page_count() == 1 {
             return label(0, 0, false, self.language);
         }
-        self.localized(c"Mods", c"Моды", b"\xcc\xee\xe4\xfb\0")
+        self.localized(c"Mods", c"Моды", c"\xcc\xee\xe4\xfb")
     }
 
     fn restore_root(&self) {
@@ -145,12 +145,16 @@ impl MenuState {
                     self.set(slot, label(self.batch + i, 0, false, self.language));
                 }
                 let next = if self.batch + OPTIONS < page_count() {
-                    self.localized(c"Next", c"Далее", b"\xc4\xe0\xeb\xe5\xe5\0")
+                    self.localized(c"Next", c"Далее", c"\xc4\xe0\xeb\xe5\xe5")
                 } else {
                     ptr::null()
                 };
                 let previous = if self.batch != 0 {
-                    self.localized(c"Previous", c"Назад", b"\xcd\xe0\xe7\xe0\xe4\0")
+                    self.localized(
+                        c"Previous",
+                        c"Предыдущая",
+                        c"\xcf\xf0\xe5\xe4\xfb\xe4\xf3\xf9\xe0\xff",
+                    )
                 } else {
                     ptr::null()
                 };
@@ -161,7 +165,7 @@ impl MenuState {
         }
         self.set(
             self.order[7],
-            self.localized(c"Back", c"Назад", b"\xcd\xe0\xe7\xe0\xe4\0"),
+            self.localized(c"Back", c"Назад", c"\xcd\xe0\xe7\xe0\xe4"),
         );
     }
 
@@ -172,14 +176,13 @@ impl MenuState {
             unsafe { mem::transmute(game_address(SELECT)) };
         let highlight: unsafe extern "thiscall" fn(usize, u32, i32, u32, u32) =
             unsafe { mem::transmute(game_address(HIGHLIGHT)) };
-        let mut index = 0;
-        for &slot in &self.order {
-            let widget = self.rows[slot].widget;
-            if widget == focus {
-                break;
-            }
-            index += i32::from(unsafe { load::<u32>(widget + WIDGET_FLAG) != 0 });
-        }
+        let index = self
+            .order
+            .iter()
+            .map(|&slot| self.rows[slot].widget)
+            .filter(|&widget| unsafe { load::<u32>(widget + WIDGET_FLAG) != 0 })
+            .position(|widget| widget == focus)
+            .unwrap_or(0) as i32;
         let spacing = if matches!(self.view, View::Root) {
             self.root_spacing
         } else {
@@ -386,7 +389,10 @@ pub(crate) extern "C" fn lego_menu_selected_v1(menu: usize, item: usize) -> i32 
                 View::Directory
             };
         }
-        View::Page(_) if position == 7 && count > 1 => state.view = View::Directory,
+        View::Page(page) if position == 7 && count > 1 => {
+            state.view = View::Directory;
+            focus = state.rows[state.order[page - state.batch]].widget;
+        }
         _ if position == 7 => {
             state.view = View::Root;
             state.batch = 0;
@@ -401,10 +407,17 @@ pub(crate) extern "C" fn lego_menu_selected_v1(menu: usize, item: usize) -> i32 
             }
         }
         View::Directory => match position {
-            5 if state.batch + OPTIONS < count => state.batch += OPTIONS,
-            6 if state.batch >= OPTIONS => state.batch -= OPTIONS,
+            5 if state.batch + OPTIONS < count => {
+                state.batch += OPTIONS;
+                focus = state.rows[state.order[0]].widget;
+            }
+            6 if state.batch >= OPTIONS => {
+                state.batch -= OPTIONS;
+                focus = state.rows[state.order[0]].widget;
+            }
             index if index < OPTIONS && state.batch + index < count => {
-                state.view = View::Page(state.batch + index)
+                state.view = View::Page(state.batch + index);
+                focus = state.rows[state.order[0]].widget;
             }
             _ => {}
         },

@@ -170,19 +170,42 @@ impl Candidate {
                     .is_some_and(|mode| mode.eq_ignore_ascii_case("DLAA"));
                 self.graphics_transport = dlaa
                     || (self.graphics_events
-                        && [
-                            "RayTracedContactShadows",
-                            "RayTracedBounce",
-                            "RayTracedReflections",
-                            "Borderless",
-                        ]
-                        .iter()
-                        .any(|key| config.int("Graphics", key, 0) != 0));
+                        && (config.int("Graphics", "ColorGrade", 0) > 0
+                            || [
+                                "RayTracedContactShadows",
+                                "RayTracedBounce",
+                                "RayTracedReflections",
+                                "RayTracedSpotlights",
+                                "Borderless",
+                            ]
+                            .iter()
+                            .any(|key| config.int("Graphics", key, 0) != 0)));
                 dlaa || self.graphics_events
             }
             _ => true,
         };
         self.active = self.enabled && eligible;
+    }
+
+    fn preflight(&mut self) {
+        if !self.active {
+            return;
+        }
+        let status = match self.library.as_deref() {
+            _ if self.api != "1" => "unsupported-api",
+            None => "invalid-library",
+            Some(library) if !regular(library) => "missing-dll",
+            Some(library)
+                if self.graphics_transport
+                    && !regular(&library.with_file_name("lego-dlaa-gpu.exe")) =>
+            {
+                "missing-worker"
+            }
+            _ => return,
+        };
+        // A DLL the core cannot load must not reserve an ID or a hook.
+        self.active = false;
+        self.reject(status, "");
     }
 
     fn from_descriptor(path: PathBuf, section: String, config: &Profile) -> Option<Self> {
@@ -399,15 +422,9 @@ struct Loader<'a> {
 
 impl Loader<'_> {
     fn attempt(&mut self, c: &Candidate) -> &'static str {
-        if c.api != "1" {
-            return "unsupported-api";
-        }
         let Some(library) = &c.library else {
             return "invalid-library";
         };
-        if !regular(library) {
-            return "missing-dll";
-        }
         match c.kind {
             Kind::Multiplayer if self.loaded.multiplayer => "duplicate-provider",
             Kind::Multiplayer if self.preview => {
@@ -428,9 +445,6 @@ impl Loader<'_> {
             }
             Kind::Graphics => {
                 let worker = library.with_file_name("lego-dlaa-gpu.exe");
-                if c.graphics_transport && !regular(&worker) {
-                    return "missing-worker";
-                }
                 if self.preview {
                     self.graphics_provider |= c.graphics_transport;
                     return "ready";
@@ -522,7 +536,7 @@ impl Loader<'_> {
             return;
         };
         if c.state != State::Loaded
-            && (c.active
+            && (c.status != Some("disabled")
                 || !c.enabled
                 || c.kind != Kind::Graphics
                 || c.api != "1"
@@ -627,6 +641,9 @@ pub(super) fn force_on12(root: &Path) -> bool {
 pub(super) fn load_mods(root: &Path, preview: bool, bridge: &Bridge) -> Loaded {
     let config = Profile::new(&root.join("lego-core.ini"));
     let (mut candidates, overflow) = discover(root, &config);
+    for candidate in &mut candidates {
+        candidate.preflight();
+    }
     check_conflicts(&mut candidates);
     let mut loader = Loader {
         bridge,
@@ -638,6 +655,13 @@ pub(super) fn load_mods(root: &Path, preview: bool, bridge: &Bridge) -> Loaded {
         loader.activate(&mut candidates, at);
     }
     if !loader.preview {
+        crate::assets::set_directory(
+            root,
+            candidates
+                .iter()
+                .filter(|c| c.state == State::Loaded)
+                .map(|c| c.id.clone()),
+        );
         for candidate in &candidates {
             loader.load_menu(candidate, &config);
         }
@@ -649,4 +673,51 @@ pub(super) fn load_mods(root: &Path, preview: bool, bridge: &Bridge) -> Loaded {
     };
     report(root, name, &candidates, &overflow);
     loader.loaded
+}
+
+#[cfg(feature = "compat-api")]
+pub(crate) fn test_preflight() -> bool {
+    let path = std::env::current_exe().unwrap();
+    let candidate = |section: &str, id: &str, api: &str, file: PathBuf| {
+        let mut candidate = Candidate::new(section.into());
+        candidate.id = id.into();
+        candidate.api = api.into();
+        candidate.version = "1.0".into();
+        candidate.kind = Kind::Native;
+        candidate.library = Some(file);
+        candidate.active = true;
+        candidate.enabled = true;
+        candidate
+    };
+    let mut candidates = [
+        candidate("a-future", "provider", "2", path.clone()),
+        candidate("b-missing", "provider", "1", path.join("missing.dll")),
+        candidate("c-provider", "provider", "1", path.clone()),
+        candidate("d-dependent", "dependent", "1", path),
+    ];
+    candidates[0].requires = "unavailable".into();
+    candidates[3].requires = "provider@1.0".into();
+    for candidate in &mut candidates {
+        candidate.preflight();
+    }
+    check_conflicts(&mut candidates);
+    let mut loader = Loader {
+        bridge: &Bridge {
+            prepare_multiplayer: || unreachable!(),
+            menu: |_, _| unreachable!(),
+        },
+        preview: true,
+        loaded: Loaded::default(),
+        graphics_provider: false,
+    };
+    for at in 0..candidates.len() {
+        loader.activate(&mut candidates, at);
+    }
+    candidates.map(|candidate| candidate.status)
+        == [
+            Some("unsupported-api"),
+            Some("missing-dll"),
+            Some("ready"),
+            Some("ready"),
+        ]
 }

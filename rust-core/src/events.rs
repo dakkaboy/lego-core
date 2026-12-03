@@ -18,6 +18,8 @@ pub(crate) struct Api {
     version: u32,
     size: u32,
     send: unsafe extern "C" fn(*const c_char, *mut c_void, u32) -> i32,
+    resolve_asset: unsafe extern "C" fn(*const c_char, *const c_char, *mut u16, u32) -> i32,
+    model: &'static crate::model::Api,
 }
 
 pub(crate) type Init = unsafe extern "C" fn(*const Api) -> u32;
@@ -27,6 +29,8 @@ static API: Api = Api {
     version: 1,
     size: std::mem::size_of::<Api>() as u32,
     send,
+    resolve_asset: crate::assets::resolve,
+    model: &crate::model::API,
 };
 
 struct Listener {

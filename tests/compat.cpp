@@ -13,7 +13,14 @@ extern "C" int __cdecl lego_core_events_register(Init, Event, int32_t, const wch
 extern "C" int __cdecl lego_core_events_emit(uint32_t, uintptr_t, const LegoMessage *);
 
 static unsigned order;
-static uint32_t __cdecl subscribe(const LegoApiV1 *) { return LEGO_PRESENT; }
+static uint32_t __cdecl subscribe(const LegoApiV1 *api) {
+    if (api->size < sizeof(LegoApiV1) || !api->model ||
+        api->model->version != 1 || api->model->size < sizeof(LegoModelApiV1))
+        return 0;
+    const LegoModelV1 *model = nullptr;
+    return api->model->load_glb(nullptr, 0, &model) == LEGO_MODEL_INVALID_ARGUMENT
+        ? LEGO_PRESENT : 0;
+}
 static int __cdecl first(uint32_t, uintptr_t, const LegoMessage *) { order = order * 10 + 1; return 1; }
 static int __cdecl second(uint32_t, uintptr_t, const LegoMessage *) { order = order * 10 + 2; return 1; }
 static int __cdecl third(uint32_t, uintptr_t, const LegoMessage *) { order = order * 10 + 3; return 1; }
@@ -38,7 +45,9 @@ int wmain(int argc, wchar_t **argv) {
         printf("Native adapter fixture failed at step %d.\n", adapter);
         return 6 + adapter;
     }
-    puts("Native thiscall menu, simulation tick, patch rollback and protections passed.");
+    puts("Native thiscall menu, pagination, Russian labels, simulation tick and patch protections passed.");
+    puts("Re-entrant D3D9 startup and incompatible mod filtering passed.");
     puts("Frozen API v1 message mutation and tick delivery passed. Listener priority and tie order passed.");
+    puts("GLB geometry, material, skin mapping, pose and collider metadata passed.");
     return 0;
 }

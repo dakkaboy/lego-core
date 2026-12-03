@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "lego_model.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -20,6 +21,14 @@ typedef struct LegoMessage {
 typedef struct LegoApiV1 {
     uint32_t version, size;
     int (__cdecl *send)(const char *topic, void *bytes, uint32_t size);
+    /* Available if size covers this field. Paths are relative UTF-8 names.
+       On success returns required UTF-16 units including NUL. The destination
+       is written only if it fits. Pass NULL, 0 to query the size.
+       Returns 0 for an unavailable asset or -1 for invalid arguments.
+       Available from LEGO_READY. May be called from an asset worker thread. */
+    int32_t (__cdecl *resolve_asset)(const char *mod_id, const char *path,
+                                    uint16_t *output, uint32_t capacity);
+    const LegoModelApiV1 *model; /* Available if size covers this field. */
 } LegoApiV1;
 /* value is a level id, observed simulation clock, or borrowed D3D9 device
    according to event type. LEGO_BEFORE_PLAYER_INPUT supplies the player slot
