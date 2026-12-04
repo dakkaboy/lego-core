@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include "lego_model.h"
+#include "lego_gameplay.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -10,7 +11,14 @@ extern "C" {
    the caller-owned bytes and return nonzero to consume a custom message. */
 enum LegoEvent { LEGO_READY=1, LEGO_DEVICE_CREATED=2, LEGO_DEVICE_RESET=4,
     LEGO_LEVEL_ENTER=8, LEGO_LEVEL_LEAVE=16, LEGO_CLOCK_CHANGED=32,
-    LEGO_PRESENT=64, LEGO_MESSAGE=128, LEGO_SIMULATION_TICK=256, LEGO_BEFORE_PLAYER_INPUT=512 };
+    LEGO_PRESENT=64, LEGO_MESSAGE=128, LEGO_SIMULATION_TICK=256, LEGO_BEFORE_PLAYER_INPUT=512,
+    /* The Enhanced scene transport emits this before compositing each view.
+       value is the borrowed IDirect3DDevice9. Restore any render state used. */
+    LEGO_SCENE_DRAW=65536 };
+typedef struct LegoSceneDrawV1 {
+    float world_to_clip[16];
+    uint32_t width, height, view;
+} LegoSceneDrawV1;
 /* Host only, before authoritative input is applied and published. value is the player slot. */
 typedef struct LegoPlayerInput { uint32_t held, pressed; uint8_t analog_x, analog_y, aim_x, aim_y; } LegoPlayerInput;
 typedef struct LegoMessage {
@@ -29,6 +37,7 @@ typedef struct LegoApiV1 {
     int32_t (__cdecl *resolve_asset)(const char *mod_id, const char *path,
                                     uint16_t *output, uint32_t capacity);
     const LegoModelApiV1 *model; /* Available if size covers this field. */
+    const LegoGameplayApiV1 *gameplay; /* Available if size covers this field. */
 } LegoApiV1;
 /* value is a level id, observed simulation clock, or borrowed D3D9 device
    according to event type. LEGO_BEFORE_PLAYER_INPUT supplies the player slot

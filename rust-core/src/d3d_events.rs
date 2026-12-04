@@ -3,7 +3,7 @@ use crate::game;
 use crate::game_memory::{PAGE_READWRITE, VirtualProtect};
 use std::mem;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const DEVICE_CREATED: u32 = 2;
 const DEVICE_RESET: u32 = 4;
@@ -11,6 +11,63 @@ const LEVEL_ENTER: u32 = 8;
 const LEVEL_LEAVE: u32 = 16;
 const CLOCK_CHANGED: u32 = 32;
 const PRESENT: u32 = 64;
+const SCENE_DRAW: u32 = 65536;
+static SCENE_SUPPORTED: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn set_scene_support(supported: bool) {
+    SCENE_SUPPORTED.store(supported, Ordering::Release);
+}
+
+pub(crate) fn scene_supported() -> bool {
+    SCENE_SUPPORTED.load(Ordering::Acquire)
+}
+
+pub(super) fn scene_requested() -> bool {
+    crate::model::player_replacement::active()
+        || crate::model::environment_glb::active()
+        || lego_core_events_wants(SCENE_DRAW) != 0
+}
+
+#[repr(C)]
+struct SceneDraw {
+    world_to_clip: [f32; 16],
+    width: u32,
+    height: u32,
+    view: u32,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn lego_core_scene_draw_v1(
+    device: usize,
+    camera: *const [f32; 16],
+    width: u32,
+    height: u32,
+    view: u32,
+) {
+    if device == 0 || width == 0 || height == 0 || !scene_requested() {
+        return;
+    }
+    let Some(camera) = (unsafe { camera.as_ref() }) else {
+        return;
+    };
+    if !camera.iter().all(|value| value.is_finite()) {
+        return;
+    }
+    crate::model::player_replacement::draw(device, camera);
+    crate::model::environment_glb::draw(device, camera);
+    let mut scene = SceneDraw {
+        world_to_clip: *camera,
+        width,
+        height,
+        view,
+    };
+    let message = crate::events::Message {
+        topic: c"clonewars.scene.draw".as_ptr(),
+        bytes: (&mut scene as *mut SceneDraw).cast(),
+        size: mem::size_of::<SceneDraw>() as u32,
+    };
+    unsafe { lego_core_events_emit(SCENE_DRAW, device, &message) };
+}
 
 static ORIGINAL_CREATE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_RESET: AtomicUsize = AtomicUsize::new(0);
@@ -68,7 +125,7 @@ unsafe fn install(interface: usize, index: usize, hook: usize, original: &Atomic
 }
 
 pub(super) fn watch(api: usize) {
-    if api != 0 && lego_core_events_wants(u32::MAX) != 0 {
+    if api != 0 && (scene_requested() || lego_core_events_wants(u32::MAX) != 0) {
         unsafe { install(api, 16, create as *const () as usize, &ORIGINAL_CREATE) };
     }
 }
@@ -106,6 +163,11 @@ unsafe extern "system" fn create(
 unsafe extern "system" fn reset(device: usize, params: usize) -> i32 {
     let native: unsafe extern "system" fn(usize, usize) -> i32 =
         unsafe { mem::transmute(ORIGINAL_RESET.load(Ordering::Acquire)) };
+    if device == DEVICE.load(Ordering::Acquire) {
+        crate::model::player_replacement::finish_frame(true);
+        crate::model::player_replacement::reset_device();
+        crate::model::environment_glb::reset_device();
+    }
     let result = unsafe { native(device, params) };
     if result >= 0 && device == DEVICE.load(Ordering::Acquire) {
         emit(DEVICE_RESET, device);
@@ -129,8 +191,10 @@ fn presented(device: usize) {
         }
         (previous_level, clock_changed)
     };
+    crate::model::player_replacement::finish_frame(previous_level != level);
     if previous_level != level {
         if previous_level >= 0 {
+            crate::environment_spawn::forget_level(previous_level);
             emit(LEVEL_LEAVE, previous_level as usize);
         }
         if level >= 0 {

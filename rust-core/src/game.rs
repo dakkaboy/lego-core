@@ -23,7 +23,7 @@ const DIRECT3D_CREATE_DEVICE_SLOT: usize = 16;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn GetModuleHandleA(module: *const c_char) -> usize;
+    pub(crate) fn GetModuleHandleA(module: *const c_char) -> usize;
     fn GetEnvironmentVariableA(name: *const c_char, output: *mut u8, capacity: u32) -> u32;
 }
 
@@ -204,6 +204,17 @@ pub(crate) fn observed_clock() -> u32 {
     unsafe { memory::load(game_address(GAME_CLOCK)) }
 }
 
+static READY_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentThreadId() -> u32;
+}
+
+pub(crate) fn in_ready() -> bool {
+    READY_THREAD.load(std::sync::atomic::Ordering::Acquire) == unsafe { GetCurrentThreadId() }
+}
+
 pub(crate) fn ready(multiplayer: bool) {
     if !multiplayer && lego_core_events_wants(256) != 0 {
         game_patch::apply(&[Patch::game_branch(
@@ -213,11 +224,19 @@ pub(crate) fn ready(multiplayer: bool) {
             0xe8,
         )]);
     }
+    crate::gameplay::install(multiplayer);
     game_menu::install_back();
     if !multiplayer {
         game_menu::install_solo();
     }
+    if supported() {
+        READY_THREAD.store(
+            unsafe { GetCurrentThreadId() },
+            std::sync::atomic::Ordering::Release,
+        );
+    }
     unsafe { lego_core_events_emit(1, 0, ptr::null()) };
+    READY_THREAD.store(0, std::sync::atomic::Ordering::Release);
 }
 
 #[unsafe(no_mangle)]

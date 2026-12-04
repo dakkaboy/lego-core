@@ -20,6 +20,7 @@ pub(crate) struct Api {
     send: unsafe extern "C" fn(*const c_char, *mut c_void, u32) -> i32,
     resolve_asset: unsafe extern "C" fn(*const c_char, *const c_char, *mut u16, u32) -> i32,
     model: &'static crate::model::Api,
+    gameplay: &'static crate::gameplay::Api,
 }
 
 pub(crate) type Init = unsafe extern "C" fn(*const Api) -> u32;
@@ -31,6 +32,7 @@ static API: Api = Api {
     send,
     resolve_asset: crate::assets::resolve,
     model: &crate::model::API,
+    gameplay: &crate::gameplay::API,
 };
 
 struct Listener {
@@ -130,7 +132,7 @@ pub(super) unsafe extern "C" fn lego_core_events_emit(
             .map_while(|callback| callback)
             .any(|callback| {
                 let result = unsafe { callback(event, value, payload) };
-                result != 0 && event == MESSAGE
+                (result != 0 && event == MESSAGE) || crate::gameplay::consumes(event, result)
             });
         depth.set(nesting);
         i32::from(consumed)

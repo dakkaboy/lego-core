@@ -74,6 +74,89 @@ adapter can use that geometry to build a static collider or keep the game's
 original collision. The import API does not change rendering or physics in a
 running level by itself.
 
+
+### Player model rendering
+
+Call `gameplay->replace_player_model` from `LEGO_READY` to replace the
+matching player slot and character. Supply the GLB bytes and the native bone
+index for each joint in the GLB skin. Core skins the mesh and draws it through
+Enhanced, including when DLAA and RTX are off. The supplied GLB can be freed
+on return. The built-in renderer supports opaque or alpha-masked base color textures
+and meshes in the game's bind-pose basis. `player_replacement_stats` reports draw, deformation
+and native-submission counts.
+
+Subscribe to `LEGO_BEFORE_PLAYER_MODEL` to read the submitted player's
+model transform and live rig palette. The callback runs before the native
+visibility test and can fire more than once for the same player in a frame.
+Return `LEGO_HANDLED` to suppress that rig submission once your renderer is
+ready to replace it.
+
+Enhanced supplies `LEGO_SCENE_DRAW` for the scene color and depth before
+compositing. Use the supplied camera matrix to draw your imported GLB and
+restore the Direct3D state before returning. Both events are local to the
+renderer in co-op.
+
+### Gameplay hooks
+
+Check that `api->size` covers `gameplay`. Return the desired event bits from
+`lego_mod_init_v1` and query `available_events()` at `LEGO_READY`. The adapter
+checks the executable and the original instructions at each hook before
+installing it.
+
+| Event | Payload | What the mod can do |
+| --- | --- | --- |
+| `LEGO_SCRIPT_DISPATCH` | `LegoScriptCallV1` | Observe named built-in SCP commands and their arguments before dispatch. |
+| `LEGO_BEFORE_SCRIPT_COMMAND` | `LegoScriptCallV1` | Handle `SetState` or `SendToModule` and skip that native command. |
+| `LEGO_BEFORE_ANIMATION` | `LegoScriptCallV1` | Handle a `ContextSetAnimation` request before it changes the pose. |
+| `LEGO_BEFORE_CUTSCENE` | `LegoCutsceneRequestV1` | Decline a named cutscene request before the game enqueues it. |
+| `LEGO_BEFORE_CHARACTER_SPAWN` | `LegoCharacterSpawnV1` | Substitute another game character ID before the native constructor runs. |
+
+The event value is the current level ID. Arguments are borrowed copies, valid
+during the callback. The first `LEGO_HANDLED` stops dispatch for a mutable
+event. Other mods still receive the observation event. A replacement character
+uses the native constructor with the original spawn context.
+
+With Multiplayer enabled, the script, animation and cutscene veto callbacks
+run on the host during synchronized simulation frames. The guest applies the
+recorded veto before the native call, using its position in the frame and its
+arguments to identify the call. Keep these callbacks free of gameplay side
+effects. The session checks that both clients installed the same hooks.
+Built-in command observation and character substitution are solo-only.
+
+In co-op, the host receives `LEGO_SIMULATION_TICK` before the native tick and can
+call `queue_npc_spawn` once in that callback. The request names a built-in
+character ID and its world-space position. A return value of 1 means the request
+was queued. Multiplayer records the native constructor outcome in the frame it
+sends to the guest. The guest runs the same constructor with the recorded input.
+This call requires the matching Multiplayer protocol on both clients.
+
+To switch an existing group-11 scene collider during play, call
+`register_live_collider` on both clients from `LEGO_READY` with the original
+DNO key and the same cooked mesh. On the host, call `queue_live_collider`
+from `LEGO_SIMULATION_TICK`. It is applied once to a unique matching body in
+the current level. The adapter keeps the body and its transform and reinserts
+it so the physics world updates its spatial index. The return value reports
+queueing. Multiplayer checks that the two applications have the same outcome.
+
+`queue_environment_spawn` clones a stock scene object on both clients. Call
+it on the host from `LEGO_SIMULATION_TICK` with a nonzero object ID, the
+original DNO key of a unique resident template, and a world-space position.
+The adapter supports templates with the native scene cloning interface.
+`environment_object_present` checks live scene membership on the game thread.
+IDs are scoped to a level, with up to 16 SDK instances per level. The game
+owns the render instance and physics body and removes them on level unload.
+
+For a custom object, register a rigid GLB on both peers in `LEGO_READY` using
+`register_glb_environment`. Pass the index of its `COLLIDER_` node and the DNO
+key of a resident group-11 body that Core can clone in the target level.
+Use the returned asset key in `queue_glb_environment_spawn` on the host's
+simulation tick. Positions and asset keys travel through Multiplayer. The
+connection checks the registered asset keys on both clients. The physics mesh
+uses the native solid surface and accepts up to 256 triangles. The GLB render
+uses Enhanced's scene transport and accepts opaque or alpha-mask materials
+with base color factors, vertex colors and embedded PNG or JPEG base color
+textures. Render instances and physics bodies leave with the level.
+
 ## Verify compatibility
 
 Run .\tests\test-compat.ps1 from the repository root. It tests the current dispatcher against a frozen API v1 fixture, including message mutation and tick delivery. Pass -BaselineDll to use a previously built copy of that fixture.

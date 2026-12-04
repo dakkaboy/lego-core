@@ -307,6 +307,7 @@ pub(super) struct GraphicsTransport {
 pub(super) struct Loaded {
     pub multiplayer: bool,
     pub graphics: Option<GraphicsTransport>,
+    pub scene_attach: usize,
 }
 
 struct Loader<'a> {
@@ -360,6 +361,9 @@ impl Loader<'_> {
                         close(module);
                         return status;
                     }
+                }
+                if self.loaded.scene_attach == 0 {
+                    self.loaded.scene_attach = export(module, c"lego_graphics_attach_scene");
                 }
                 if c.graphics_transport {
                     self.loaded.graphics = Some(GraphicsTransport { attach, worker });
@@ -481,7 +485,7 @@ fn open(path: &Path) -> usize {
     unsafe { LoadLibraryW(wide(path).as_ptr()) }
 }
 
-fn export(module: usize, name: &CStr) -> usize {
+pub(super) fn export(module: usize, name: &CStr) -> usize {
     unsafe { GetProcAddress(module, name.as_ptr()) }
 }
 

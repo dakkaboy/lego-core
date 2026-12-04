@@ -119,6 +119,7 @@ fn core() -> Option<&'static Core> {
             |root| {
                 let mods = loader::load_mods(root, false, &BRIDGE);
                 let on12 = mods.graphics.is_some() || loader::force_on12();
+                crate::d3d_events::set_scene_support(mods.scene_attach != 0);
                 game::ready(mods.multiplayer);
                 (mods, on12)
             },
@@ -204,6 +205,10 @@ extern "system" fn Direct3DCreate9(version: u32) -> usize {
             )
         };
         unsafe { f(api, loader::wide(&graphics.worker).as_ptr()) };
+    } else if core.mods.scene_attach != 0 && crate::d3d_events::scene_requested() {
+        let attach: unsafe extern "C" fn(usize) -> i32 =
+            unsafe { std::mem::transmute(core.mods.scene_attach) };
+        unsafe { attach(api) };
     }
     crate::d3d_events::watch(api);
     api

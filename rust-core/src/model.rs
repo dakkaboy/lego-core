@@ -1,3 +1,8 @@
+#[path = "player_replacement.rs"]
+pub(crate) mod player_replacement;
+#[path = "environment_glb.rs"]
+pub(crate) mod environment_glb;
+
 use gltf::mesh::{Mode, Semantic};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -44,6 +49,9 @@ pub(super) struct Api {
     skin_palette: SkinPalette,
     load_glb_skin8: LoadGlb,
     secondary_influences: unsafe extern "C" fn(*const View, u32) -> *const Influences,
+    cook_collider:
+        unsafe extern "C" fn(*const View, u32, *const Matrix, *mut *const ColliderView) -> i32,
+    release_collider: unsafe extern "C" fn(*const ColliderView),
 }
 
 pub(super) static API: Api = Api {
@@ -55,6 +63,8 @@ pub(super) static API: Api = Api {
     skin_palette,
     load_glb_skin8,
     secondary_influences,
+    cook_collider,
+    release_collider,
 };
 
 #[repr(C)]
@@ -104,7 +114,7 @@ struct Node {
 }
 
 type Matrix = [[f32; 4]; 4];
-const IDENTITY: Matrix = [
+pub(crate) const IDENTITY: Matrix = [
     [1., 0., 0., 0.],
     [0., 1., 0., 0.],
     [0., 0., 1., 0.],
@@ -797,10 +807,173 @@ unsafe extern "C" fn map_skin(
     }
 }
 
+fn pose_joint(
+    model_to_mesh: &Matrix,
+    posed_joint: &Matrix,
+    inverse_bind: &Matrix,
+) -> Option<Matrix> {
+    let matrix = multiply(&multiply(model_to_mesh, posed_joint), inverse_bind);
+    matrix
+        .iter()
+        .flatten()
+        .all(|x| x.is_finite())
+        .then_some(matrix)
+}
+
 fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
     std::array::from_fn(|column| {
         std::array::from_fn(|row| (0..4).map(|k| a[k][row] * b[column][k]).sum())
     })
+}
+
+#[repr(C)]
+pub(crate) struct ColliderTriangle {
+    pub(crate) indices: [u32; 3],
+    pub(crate) extrema: u32,
+}
+
+#[repr(C)]
+pub(crate) struct ColliderView {
+    pub(crate) vertices: *const [f32; 3],
+    pub(crate) triangles: *const ColliderTriangle,
+    pub(crate) vertex_count: u32,
+    pub(crate) triangle_count: u32,
+    pub(crate) min: [f32; 3],
+    pub(crate) max: [f32; 3],
+}
+
+#[repr(C)]
+struct Collider {
+    view: ColliderView,
+    vertices: Vec<[f32; 3]>,
+    triangles: Vec<ColliderTriangle>,
+}
+
+impl Collider {
+    fn cook(model: &Model, index: usize, basis: &Matrix) -> Result<Self, i32> {
+        let node = model.nodes.get(index).ok_or(INVALID)?;
+        if node.flags & COLLIDER == 0 {
+            return Err(INVALID);
+        }
+        let mut transform = node.local;
+        let mut parent = node.parent;
+        while parent != NONE {
+            let node = &model.nodes[parent as usize];
+            transform = multiply(&node.local, &transform);
+            parent = node.parent;
+        }
+        transform = multiply(basis, &transform);
+        if !transform.iter().flatten().all(|v| v.is_finite())
+            || transform.map(|column| column[3]) != [0., 0., 0., 1.]
+        {
+            return Err(INVALID);
+        }
+        let [a, b, c, _] = transform.map(|axis| axis.map(f64::from));
+        let determinant = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+            + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        if determinant == 0. {
+            return Err(INVALID);
+        }
+        let start = node.first_primitive as usize;
+        let mut vertices = Vec::new();
+        let mut triangles = Vec::new();
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for geometry in &model.geometry[start..start + node.primitive_count as usize] {
+            let base = vertices.len() as u32;
+            for vertex in &geometry.vertices {
+                let position = std::array::from_fn(|axis| {
+                    let [x, y, z] = vertex.position;
+                    transform[0][axis] * x
+                        + transform[1][axis] * y
+                        + transform[2][axis] * z
+                        + transform[3][axis]
+                });
+                if !position.iter().all(|v| v.is_finite()) {
+                    return Err(INVALID);
+                }
+                vertices.push(position);
+            }
+            for index in geometry.indices.chunks_exact(3) {
+                let mut indices = [index[0] + base, index[1] + base, index[2] + base];
+                if determinant < 0. {
+                    indices.swap(1, 2);
+                }
+                let corners = indices.map(|i| vertices[i as usize]);
+                let [a, b, c] = corners.map(|point| point.map(f64::from));
+                let ab: [f64; 3] = std::array::from_fn(|axis| b[axis] - a[axis]);
+                let ac: [f64; 3] = std::array::from_fn(|axis| c[axis] - a[axis]);
+                if (0..3).all(|axis| {
+                    let u = (axis + 1) % 3;
+                    let v = (axis + 2) % 3;
+                    ab[u] * ac[v] == ab[v] * ac[u]
+                }) {
+                    return Err(INVALID);
+                }
+                let mut extrema = 0;
+                for axis in 0..3 {
+                    let (mut lo, mut hi) = (0, 0);
+                    for i in 1..3 {
+                        if corners[i][axis] < corners[lo][axis] {
+                            lo = i;
+                        }
+                        if corners[i][axis] > corners[hi][axis] {
+                            hi = i;
+                        }
+                    }
+                    min[axis] = min[axis].min(corners[lo][axis]);
+                    max[axis] = max[axis].max(corners[hi][axis]);
+                    extrema |= (lo as u32) << (axis * 2);
+                    extrema |= (hi as u32) << ((axis + 3) * 2);
+                }
+                triangles.push(ColliderTriangle { indices, extrema });
+            }
+        }
+        if triangles.is_empty() {
+            return Err(INVALID);
+        }
+        let view = ColliderView {
+            vertices: vertices.as_ptr(),
+            triangles: triangles.as_ptr(),
+            vertex_count: vertices.len() as u32,
+            triangle_count: triangles.len() as u32,
+            min,
+            max,
+        };
+        Ok(Self {
+            view,
+            vertices,
+            triangles,
+        })
+    }
+}
+
+unsafe extern "C" fn cook_collider(
+    view: *const View,
+    index: u32,
+    basis: *const Matrix,
+    out: *mut *const ColliderView,
+) -> i32 {
+    let Some(model) = (unsafe { view.cast::<Model>().as_ref() }) else {
+        return INVALID;
+    };
+    if out.is_null() {
+        return INVALID;
+    }
+    let basis = unsafe { basis.as_ref() }.unwrap_or(&IDENTITY);
+    match Collider::cook(model, index as usize, basis) {
+        Ok(mesh) => {
+            unsafe { out.write(Box::into_raw(Box::new(mesh)).cast()) };
+            0
+        }
+        Err(code) => code,
+    }
+}
+
+unsafe extern "C" fn release_collider(view: *const ColliderView) {
+    if !view.is_null() {
+        drop(unsafe { Box::from_raw(view.cast_mut().cast::<Collider>()) });
+    }
 }
 
 unsafe extern "C" fn skin_palette(
@@ -838,13 +1011,7 @@ unsafe extern "C" fn skin_palette(
         .zip(mapping)
         .map(|(joint, &index)| {
             let bone = targets.get(index as usize).ok_or(SKELETON)?;
-            let matrix = multiply(&multiply(transform, bone), &joint.inverse_bind);
-            matrix
-                .iter()
-                .flatten()
-                .all(|x| x.is_finite())
-                .then_some(matrix)
-                .ok_or(INVALID)
+            pose_joint(transform, bone, &joint.inverse_bind).ok_or(INVALID)
         })
         .collect::<Result<Vec<_>, _>>();
     match palette {
@@ -914,11 +1081,11 @@ pub(super) fn test_import() -> bool {
       "skins":[{"joints":[1,2],"inverseBindMatrices":5}],
       "nodes":[
         {"name":"Custom","mesh":0,"skin":0},
-        {"name":"Hip","children":[2]},
+        {"name":"Hip","translation":[2,0,0],"children":[2,3]},
         {"name":"Hand","translation":[2,0,0]},
         {"name":"COLLIDER_Hull","mesh":1}
       ],
-      "scenes":[{"nodes":[0,1,3]}],"scene":0
+      "scenes":[{"nodes":[0,1]}],"scene":0
     }"#;
     let pack = |source: &str| {
         let mut json = source.as_bytes().to_vec();
@@ -964,12 +1131,25 @@ pub(super) fn test_import() -> bool {
             2,
         )
     } == 0;
+    let mut basis = IDENTITY;
+    basis[0][0] = -1.;
+    let mut collider = ptr::null();
+    let cooked = unsafe { (API.cook_collider)(output, 3, &basis, &mut collider) } == 0;
+    let mut invalid_output = collider;
+    let mut singular = IDENTITY;
+    singular[0][0] = 0.;
+    let rejected = unsafe {
+        (API.cook_collider)(output, 0, &basis, &mut invalid_output) == INVALID
+            && (API.cook_collider)(output, 3, &singular, &mut invalid_output) == INVALID
+            && invalid_output == collider
+    };
     let verified = valid
+        && rejected
         && missing
         && posed
         && palette[1][3][0] == 3.
         && map == [1, 0]
-        && model.view.root_count == 3
+        && model.view.root_count == 2
         && model.nodes[2].parent == 1
         && model.nodes[3].flags == COLLIDER
         && model.primitives[1].attributes & SKIN == 0
@@ -981,6 +1161,18 @@ pub(super) fn test_import() -> bool {
         && model.textures[0].format == 1
         && model.textures[0].length == 70;
     unsafe { (API.release)(output) };
+    let collider_ok = cooked
+        && unsafe {
+            let mesh = &*collider;
+            mesh.vertex_count == 3
+                && mesh.triangle_count == 1
+                && mesh.min == [-3., 0., 0.]
+                && mesh.max == [-2., 1., 0.]
+                && (*mesh.triangles).indices == [0, 2, 1]
+                && (*mesh.triangles).extrema == 258
+        };
+    unsafe { (API.release_collider)(collider) };
+    let verified = verified && collider_ok;
     let invalid = pack(&source.replace("\"componentType\":5123", "\"componentType\":5126"));
     let unsupported = pack(&source.replace("\"name\":\"Custom\"", "\"name\":\"COLLIDER_Bad\""));
     let eight = pack(&source.replace(
@@ -1005,6 +1197,7 @@ pub(super) fn test_import() -> bool {
         false
     };
     verified
+        && Model::import(&eight, true).is_ok_and(|model| player_replacement::test_deform(&model))
         && second_set
         && matches!(Model::import(&eight, false), Err(UNSUPPORTED))
         && matches!(Model::import(&invalid, true), Err(BAD_GLB))

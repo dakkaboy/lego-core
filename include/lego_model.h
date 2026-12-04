@@ -67,6 +67,19 @@ enum LegoModelResult {
     LEGO_MODEL_UNSUPPORTED = -3, LEGO_MODEL_LIMIT = -4, LEGO_MODEL_SKELETON_MISMATCH = -5
 };
 
+typedef struct LegoColliderTriangleV1 {
+    uint32_t indices[3];
+    /* Six two-bit corner selectors for min X/Y/Z then max X/Y/Z. */
+    uint32_t extrema;
+} LegoColliderTriangleV1;
+
+typedef struct LegoColliderMeshV1 {
+    const float (*vertices)[3];
+    const LegoColliderTriangleV1 *triangles;
+    uint32_t vertex_count, triangle_count;
+    float min[3], max[3];
+} LegoColliderMeshV1;
+
 typedef struct LegoModelApiV1 {
     uint32_t version, size;
     int32_t (__cdecl *load_glb)(const void *bytes, uint32_t length, const LegoModelV1 **out);
@@ -89,4 +102,11 @@ typedef struct LegoModelApiV1 {
     int32_t (__cdecl *load_glb_skin8)(const void *bytes, uint32_t length, const LegoModelV1 **out);
     /* Returns one record per vertex, or NULL if the primitive has no second set. */
     const LegoBoneInfluencesV1 *(__cdecl *secondary_influences)(const LegoModelV1 *model, uint32_t primitive);
+    /* Cooks one COLLIDER_ node, including parent transforms. Optional basis is
+       a column-major affine transform applied after the node transform. A
+       mirrored transform reverses triangle winding. Output stays valid after
+       releasing the source GLB and is untouched on error. */
+    int32_t (__cdecl *cook_collider)(const LegoModelV1 *model, uint32_t node,
+                                    const float *basis, const LegoColliderMeshV1 **out);
+    void (__cdecl *release_collider)(const LegoColliderMeshV1 *mesh);
 } LegoModelApiV1;

@@ -401,7 +401,38 @@ extern "C" fn lego_core_test_adapter() -> i32 {
     if !patch_protections() {
         return 1;
     }
+    if !entry_gateway() {
+        return 7;
+    }
     let ok = synthetic_game();
     memory::FIXTURE_OFFSET.store(0, Ordering::Relaxed);
     if ok { 0 } else { 2 }
+}
+
+fn entry_gateway() -> bool {
+    let Some(region) = Allocation::new(0, 0x1000, memory::PAGE_EXECUTE_READWRITE) else {
+        return false;
+    };
+    let site = region.0;
+    let original = AtomicUsize::new(0);
+    extern "C" fn replacement() -> i32 {
+        42
+    }
+    let entry: unsafe extern "C" fn() -> i32 = unsafe { std::mem::transmute(site) };
+    // mov eax,7; ret
+    let prologue = [0xb8, 7, 0, 0, 0];
+    unsafe {
+        memory::store(site, prologue);
+        memory::store::<u8>(site + 5, 0xc3);
+    }
+    if unsafe { entry() } != 7
+        || game_patch::entry_hook(site, [0; 5], replacement as *const () as usize, &original)
+        || original.load(Ordering::Acquire) != 0
+        || !game_patch::entry_hook(site, prologue, replacement as *const () as usize, &original)
+    {
+        return false;
+    }
+    let gateway: unsafe extern "C" fn() -> i32 =
+        unsafe { std::mem::transmute(original.load(Ordering::Acquire)) };
+    unsafe { entry() == 42 && gateway() == 7 }
 }

@@ -82,3 +82,62 @@ pub(crate) fn apply<const N: usize>(patches: &[Patch<N>]) -> bool {
     }
     success
 }
+
+/// Attach at a complete native prologue without relative instructions.
+/// The gateway and saved entry point live for the lifetime of the process.
+pub(crate) fn entry_hook<const N: usize>(
+    address: usize,
+    expected: [u8; N],
+    hook: usize,
+    original: &std::sync::atomic::AtomicUsize,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn VirtualAlloc(address: usize, length: usize, kind: u32, protection: u32) -> usize;
+        fn VirtualFree(address: usize, length: usize, kind: u32) -> i32;
+    }
+
+    let address = memory::game_address(address);
+    if N < 5
+        || original.load(Ordering::Acquire) != 0
+        || !memory::accessible(address, N, false)
+        || unsafe { memory::load::<[u8; N]>(address) } != expected
+    {
+        return false;
+    }
+    let gateway = unsafe { VirtualAlloc(0, N + 5, 0x3000, memory::PAGE_READWRITE) };
+    if gateway == 0 {
+        return false;
+    }
+    let back = Patch::branch(gateway + N, 0, address + N, 0xe9).replacement;
+    unsafe {
+        memory::store(gateway, expected);
+        memory::store(gateway + N, back);
+    }
+    let mut previous = 0;
+    if unsafe { VirtualProtect(gateway, N + 5, 0x20, &mut previous) } == 0
+        || !memory::flush(gateway, N + 5)
+    {
+        unsafe { VirtualFree(gateway, 0, 0x8000) };
+        return false;
+    }
+
+    let mut replacement = [0x90; N];
+    replacement[..5].copy_from_slice(&Patch::branch(address, 0, hook, 0xe9).replacement);
+    original.store(gateway, Ordering::Release);
+    if apply(&[Patch {
+        address,
+        expected,
+        replacement,
+    }]) {
+        return true;
+    }
+    // A protection-restore error can leave the actual jump installed.
+    if unsafe { memory::load::<[u8; N]>(address) } == replacement {
+        return true;
+    }
+    original.store(0, Ordering::Release);
+    unsafe { VirtualFree(gateway, 0, 0x8000) };
+    false
+}
