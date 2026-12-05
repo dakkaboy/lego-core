@@ -149,8 +149,12 @@ the current scene owner. An ID of zero means the SDK lacks a confirmed source.
 Both locations use game coordinates. Other scenes can resolve named GIZ
 placements. With the current Multiplayer build, Core also pins a numbering
 origin for each synchronized level load. It uses the first named placement
-or, when the scene has no named placements, the first verified prefab instance. Native actors and SDK-spawned clones use
-their existing APIs.
+or, when the scene has no named placements, the first verified prefab instance.
+For actor colliders, the ID also includes the rig part name and the actor's
+verified scene placement or synchronized identity. In Destroy Malevolence B,
+C-3PO's four rig colliders resolve by the original scene actor even before
+Multiplayer has registered it. Use the existing actor API to inspect the actor
+itself and the spawn API to manage SDK-spawned clones.
 
 Check that `api->size` covers `gameplay`. Return the desired event bits from
 `lego_mod_init_v1` and query `available_events()` at `LEGO_READY`. The adapter

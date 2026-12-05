@@ -342,6 +342,32 @@ fn prefab_id(
     None
 }
 
+fn actor_part_id(level: i32, filename: &[u8], label: &[u8], body: usize) -> Option<u64> {
+    let entry = gameplay::multiplayer_export(c"clonewars_sdk_actor_part_v1");
+    if entry == 0 {
+        return None;
+    }
+    let resolve: unsafe extern "C" fn(usize, *mut [u32; 5]) -> i32 =
+        unsafe { std::mem::transmute(entry) };
+    let mut keys = [0; 5];
+    let provenance = unsafe { resolve(body, &mut keys) };
+    let [character, slot, producer, serial, site] = keys;
+    // The generation establishes liveness in Multiplayer. It advances across loads.
+    let (domain, source): (&[u8], _) = match provenance {
+        1 if producer != 0 => (b"actor-rig-spawn", [character, producer, serial, site]),
+        1 => (b"actor-rig-slot", [character, slot, 0, 0]),
+        2 => (b"actor-rig-authored", [character, 0, 0, 0]),
+        _ => return None,
+    };
+    Some(object_id(
+        level,
+        filename,
+        domain,
+        label,
+        source.into_iter().flat_map(u32::to_le_bytes),
+    ))
+}
+
 fn record(
     scene: &environment_collision::Scene,
     registry: usize,
@@ -438,6 +464,14 @@ fn record(
             .unwrap_or(0)
     } else {
         0
+    };
+    let id = if id == 0
+        && unsafe { load::<usize>(owner + 0x18) } == 0
+        && unsafe { load::<usize>(body + 0x30) } != 0
+    {
+        actor_part_id(level, filename, label, body).unwrap_or(0)
+    } else {
+        id
     };
     let name_length = label.len();
     let resource_length = filename.len();
