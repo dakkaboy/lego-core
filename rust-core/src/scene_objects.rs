@@ -11,6 +11,7 @@ const BUFFER_TOO_SMALL: i32 = -4;
 const NEAR_PLACEMENT: u32 = 1;
 const NAME: usize = gameplay::MAX_NAME;
 const DESTROY_MALEVOLENCE_A: i32 = 46;
+const DEFENDERS_OF_THE_PEACE_A: i32 = 57;
 
 thread_local! {
     static INSPECTING: Cell<bool> = const { Cell::new(false) };
@@ -368,6 +369,30 @@ fn actor_part_id(level: i32, filename: &[u8], label: &[u8], body: usize) -> Opti
     ))
 }
 
+fn rts_pad_placement(
+    level: i32,
+    filename: &[u8],
+    label: &[u8],
+    placement: [f32; 3],
+) -> Option<&'static [u8]> {
+    if level != DEFENDERS_OF_THE_PEACE_A
+        || !filename.eq_ignore_ascii_case(b"DefendersOfThePeace_temp.led")
+        || !label.eq_ignore_ascii_case(b"ORB")
+    {
+        return None;
+    }
+
+    // The ORB colliders share a prefab. Their owner retains the original pad's
+    // horizontal placement while the sphere moves above it.
+    // The MOBJ records are in DefendersOfThePeace_RTS.LED.
+    let pads: [(&[u8], f32); 2] = [(b"RTSPadObject03", -18.64), (b"RTSPadObject32", 1.36)];
+    if (placement[2] - 19.82).abs() >= 0.001 {
+        return None;
+    }
+    pads.into_iter()
+        .find_map(|(name, x)| ((x - placement[0]).abs() < 0.001).then_some(name))
+}
+
 fn record(
     scene: &environment_collision::Scene,
     registry: usize,
@@ -446,6 +471,8 @@ fn record(
             &source.name,
             std::iter::empty(),
         )
+    } else if let Some(pad) = rts_pad_placement(level, filename, label, placement) {
+        object_id(level, filename, b"rts-pad-orb", pad, std::iter::empty())
     } else if filename
         .get(filename.len().saturating_sub(9)..)
         .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b"_temp.led"))
