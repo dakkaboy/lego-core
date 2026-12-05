@@ -111,6 +111,21 @@ Keep the current render targets and avoid resetting the device from the draw
 callback. Release owned shader handles when the mod drops them. Recreate
 handles for a new device. Call these functions on the render thread.
 
+### Replacing a game shader
+
+Subscribe to `LEGO_NATIVE_SHADER` to see D3D9 Shader Model 2.0 and 3.0
+shaders as they are created.
+The event supplies the shader stage, original bytecode and a 64-bit FNV-1a
+fingerprint of its little-endian bytes. Match the stage and bytecode before
+setting the replacement pointer and its length in 32-bit words. Return a
+nonzero value to claim the event. Keep replacement bytecode resident for the
+duration of game startup and shader creation.
+
+The replacement must use the same shader profile, inputs, outputs, constants
+and samplers as the affected pass. Core keeps the original when the replacement
+fails validation or D3D9 rejects it. This event works through the game's D3D9
+device hook without Enhanced.
+
 ### Gameplay hooks
 
 Subscribe to `LEGO_SCENE_INSPECT` to read scene objects on the simulation
@@ -131,8 +146,11 @@ relative to named GIZ records in the same scene. This removes the change in
 the engine's allocation counter between loads. Their `placement` comes from
 the current scene owner. An ID of zero means the SDK lacks a confirmed source.
 `scene_get` resolves a nonzero ID in the current scene. `position` is the current physics body's location.
-Both locations use game coordinates. Native actors and
-SDK-spawned clones use their existing APIs.
+Both locations use game coordinates. Other scenes can resolve named GIZ
+placements. With the current Multiplayer build, Core also pins a numbering
+origin for each synchronized level load. It uses the first named placement
+or, when the scene has no named placements, the first verified prefab instance. Native actors and SDK-spawned clones use
+their existing APIs.
 
 Check that `api->size` covers `gameplay`. Return the desired event bits from
 `lego_mod_init_v1` and query `available_events()` at `LEGO_READY`. The adapter

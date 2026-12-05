@@ -1,7 +1,15 @@
-use std::{cell::Cell, ffi::c_void, mem};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{cell::Cell, ffi::c_void, mem, ptr};
+
+use crate::events::{self, Message};
 
 const VERTEX_SHADER: u32 = 1;
 const PIXEL_SHADER: u32 = 2;
+pub(crate) const NATIVE_SHADER_EVENT: u32 = 262144;
+
+type CreateShader = unsafe extern "system" fn(usize, *const u32, *mut usize) -> i32;
+static ORIGINAL_VERTEX: AtomicUsize = AtomicUsize::new(0);
+static ORIGINAL_PIXEL: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static SCENE_DEVICE: Cell<usize> = const { Cell::new(0) };
@@ -36,6 +44,125 @@ pub(crate) unsafe fn method<F: Copy>(object: usize, index: usize) -> F {
     let vtable = unsafe { *(object as *const *const usize) };
     let address = unsafe { *vtable.add(index) };
     unsafe { mem::transmute_copy(&address) }
+}
+
+#[repr(C)]
+struct NativeShader {
+    fingerprint: u64,
+    stage: u32,
+    original: *const u32,
+    original_words: u32,
+    replacement: *const u32,
+    replacement_words: u32,
+}
+
+pub(crate) unsafe fn watch_native_shaders(device: usize) {
+    if events::lego_core_events_wants(NATIVE_SHADER_EVENT) == 0 {
+        return;
+    }
+    unsafe {
+        crate::d3d_events::install(
+            device,
+            91,
+            native_vertex as *const () as usize,
+            &ORIGINAL_VERTEX,
+        );
+        crate::d3d_events::install(
+            device,
+            106,
+            native_pixel as *const () as usize,
+            &ORIGINAL_PIXEL,
+        );
+    }
+}
+
+unsafe extern "system" fn native_vertex(
+    device: usize,
+    code: *const u32,
+    output: *mut usize,
+) -> i32 {
+    let native: CreateShader = unsafe { mem::transmute(ORIGINAL_VERTEX.load(Ordering::Acquire)) };
+    unsafe { replace_native_shader(native, VERTEX_SHADER, device, code, output) }
+}
+
+unsafe extern "system" fn native_pixel(device: usize, code: *const u32, output: *mut usize) -> i32 {
+    let native: CreateShader = unsafe { mem::transmute(ORIGINAL_PIXEL.load(Ordering::Acquire)) };
+    unsafe { replace_native_shader(native, PIXEL_SHADER, device, code, output) }
+}
+
+unsafe fn replace_native_shader(
+    native: CreateShader,
+    stage: u32,
+    device: usize,
+    code: *const u32,
+    output: *mut usize,
+) -> i32 {
+    let result = unsafe { native(device, code, output) };
+    if result < 0 || output.is_null() || unsafe { *output } == 0 {
+        return result;
+    }
+    let original = unsafe { *output };
+    let get: unsafe extern "system" fn(usize, *mut c_void, *mut u32) -> i32 =
+        unsafe { method(original, 4) };
+    let mut bytes = 0;
+    if unsafe { get(original, ptr::null_mut(), &mut bytes) } < 0
+        || !(8..=262144).contains(&bytes)
+        || bytes % 4 != 0
+    {
+        return result;
+    }
+    let mut original_code = vec![0u32; bytes as usize / 4];
+    if unsafe { get(original, original_code.as_mut_ptr().cast(), &mut bytes) } < 0
+        || bytes as usize != original_code.len() * 4
+        || !shader_tokens(&original_code, stage)
+    {
+        return result;
+    }
+    let fingerprint = original_code
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+    let mut shader = NativeShader {
+        fingerprint,
+        stage,
+        original: original_code.as_ptr(),
+        original_words: original_code.len() as u32,
+        replacement: ptr::null(),
+        replacement_words: 0,
+    };
+    let message = Message {
+        topic: c"clonewars.shader.create".as_ptr(),
+        bytes: (&mut shader as *mut NativeShader).cast(),
+        size: size_of::<NativeShader>() as u32,
+    };
+    if unsafe { events::lego_core_events_emit(NATIVE_SHADER_EVENT, device, &message) } == 0
+        || !(2..=65536).contains(&shader.replacement_words)
+        || !shader.replacement.is_aligned()
+        || !crate::game_memory::accessible(
+            shader.replacement as usize,
+            shader.replacement_words as usize * 4,
+            false,
+        )
+    {
+        return result;
+    }
+    let replacement = unsafe {
+        std::slice::from_raw_parts(shader.replacement, shader.replacement_words as usize)
+    }
+    .to_vec();
+    if !shader_tokens(&replacement, stage) || replacement[0] != original_code[0] {
+        return result;
+    }
+    let mut created = 0;
+    if unsafe { native(device, replacement.as_ptr(), &mut created) } >= 0 && created != 0 {
+        unsafe {
+            output.write(created);
+            release(original)
+        };
+    }
+    result
 }
 
 pub(crate) struct StateBlock(usize);
@@ -113,8 +240,17 @@ unsafe extern "C" fn create_shader(
     ) {
         return 0;
     }
-    let create: unsafe extern "system" fn(usize, *const u32, *mut usize) -> i32 =
-        unsafe { method(device, if kind == VERTEX_SHADER { 91 } else { 106 }) };
+    let (entry, original) = if kind == VERTEX_SHADER {
+        (91, &ORIGINAL_VERTEX)
+    } else {
+        (106, &ORIGINAL_PIXEL)
+    };
+    let address = original.load(Ordering::Acquire);
+    let create: CreateShader = if address == 0 {
+        unsafe { method(device, entry) }
+    } else {
+        unsafe { mem::transmute(address) }
+    };
     let mut shader = 0;
     if unsafe { create(device, bytecode, &mut shader) } < 0 || shader == 0 {
         return 0;

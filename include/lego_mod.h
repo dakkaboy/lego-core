@@ -16,7 +16,8 @@ enum LegoEvent { LEGO_READY=1, LEGO_DEVICE_CREATED=2, LEGO_DEVICE_RESET=4,
        value is the borrowed IDirect3DDevice9. Restore any render state used. */
     LEGO_SCENE_DRAW=65536,
     /* Read-only scene inspection on the simulation thread. value is the level ID. */
-    LEGO_SCENE_INSPECT=131072 };
+    LEGO_SCENE_INSPECT=131072,
+    LEGO_NATIVE_SHADER=262144 };
 typedef struct LegoSceneDrawV1 {
     float world_to_clip[16];
     uint32_t width, height, view;
@@ -29,6 +30,19 @@ typedef struct LegoMessage {
     uint32_t size;
 } LegoMessage;
 enum LegoShaderStage { LEGO_VERTEX_SHADER = 1, LEGO_PIXEL_SHADER = 2 };
+/* LEGO_NATIVE_SHADER describes a D3D9 shader created by the game. Read the
+   original words during the callback. To replace it, set replacement and
+   replacement_words, then return nonzero. Keep the replacement words alive
+   after the callback returns. The new shader needs the same stage, profile
+   and shader interface expected by the game's render pass. */
+typedef struct LegoNativeShaderV1 {
+    uint64_t fingerprint;
+    uint32_t stage;
+    const uint32_t *original;
+    uint32_t original_words;
+    const uint32_t *replacement;
+    uint32_t replacement_words;
+} LegoNativeShaderV1;
 typedef int32_t (__cdecl *LegoShaderDrawV1)(uintptr_t device, void *context);
 typedef struct LegoRenderApiV1 {
     uint32_t version, size;

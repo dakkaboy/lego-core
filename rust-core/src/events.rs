@@ -136,7 +136,8 @@ pub(super) unsafe extern "C" fn lego_core_events_emit(
             .map_while(|callback| callback)
             .any(|callback| {
                 let result = unsafe { callback(event, value, payload) };
-                (result != 0 && event == MESSAGE) || crate::gameplay::consumes(event, result)
+                (result != 0 && (event == MESSAGE || event == crate::render::NATIVE_SHADER_EVENT))
+                    || crate::gameplay::consumes(event, result)
             });
         depth.set(nesting);
         i32::from(consumed)

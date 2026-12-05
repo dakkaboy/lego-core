@@ -90,7 +90,7 @@ fn emit(event: u32, value: usize) {
     unsafe { lego_core_events_emit(event, value, std::ptr::null()) };
 }
 
-unsafe fn install(interface: usize, index: usize, hook: usize, original: &AtomicUsize) {
+pub(crate) unsafe fn install(interface: usize, index: usize, hook: usize, original: &AtomicUsize) {
     let _guard = INSTALL.lock().unwrap();
     if original.load(Ordering::Acquire) != 0 {
         return;
@@ -156,6 +156,7 @@ unsafe extern "system" fn create(
         unsafe {
             install(device, 16, reset as *const () as usize, &ORIGINAL_RESET);
             install(device, 17, present as *const () as usize, &ORIGINAL_PRESENT);
+            crate::render::watch_native_shaders(device);
         }
         emit(DEVICE_CREATED, device);
     }

@@ -14,6 +14,56 @@ const DESTROY_MALEVOLENCE_A: i32 = 46;
 
 thread_local! {
     static INSPECTING: Cell<bool> = const { Cell::new(false) };
+    static SEED: Cell<Option<SceneSeed>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy)]
+struct SceneSeed {
+    session: u32,
+    epoch: u32,
+    level: i32,
+    scene: usize,
+    origin: i64,
+}
+
+pub(crate) fn begin_epoch(session: u32, epoch: u32, level: i32) {
+    if session == 0 || epoch == 0 {
+        SEED.set(None);
+        return;
+    }
+    let Some(scene) = environment_collision::current_scene() else {
+        return;
+    };
+    if SEED.get().is_some_and(|seed| {
+        seed.session == session
+            && seed.epoch == epoch
+            && seed.level == level
+            && seed.scene == scene.address
+    }) {
+        return;
+    }
+
+    // A native load may reuse the previous scene address.
+    SEED.set(None);
+
+    // At the first simulation tick both peers have the authored GIZ list.
+    // Pin its first numbered placement for this load, even if it is destroyed later.
+    let sources = authored_placements(&scene).unwrap_or_default();
+    let origin = sources
+        .authored
+        .keys()
+        .filter_map(|&owner| generated_instance(owner))
+        .min()
+        .or_else(|| first_prefab_instance(&scene, level, &sources));
+    if let Some(origin) = origin {
+        SEED.set(Some(SceneSeed {
+            session,
+            epoch,
+            level,
+            scene: scene.address,
+            origin: i64::from(origin),
+        }));
+    }
 }
 
 pub(crate) fn dispatch(emit: impl FnOnce()) {
@@ -220,7 +270,7 @@ fn prefab_id(
     instance_offset: i64,
 ) -> Option<u64> {
     use memory::{accessible, game_address, load};
-    let instance = u32::try_from(i64::from(generated_instance(owner)?) - instance_offset).ok()?;
+    let instance = i32::try_from(i64::from(generated_instance(owner)?) - instance_offset).ok()?;
 
     let resource = unsafe { load::<usize>(owner + 0x2c) };
     let poi = unsafe { load::<usize>(owner + 0x30) };
@@ -355,30 +405,37 @@ fn record(
         return None;
     }
     let mut placement = [matrix[12], matrix[13], matrix[14]];
-    let id = if level == DESTROY_MALEVOLENCE_A
-        && filename.eq_ignore_ascii_case(b"DestroyMalevolence_A_temp.led")
-    {
-        if let Some(source) = sources.authored.get(&owner) {
-            placement = source.position;
-            object_id(
-                level,
-                filename,
-                b"giz-blowup",
-                &source.name,
-                std::iter::empty(),
-            )
-        } else {
-            sources
-                .instance_offset
-                .and_then(|offset| prefab_id(level, registry, filename, owner, offset))
-                .unwrap_or(0)
-        }
-    } else if label.eq_ignore_ascii_case(b"Shiny_S_Crate_2")
+    let id = if label.eq_ignore_ascii_case(b"Shiny_S_Crate_2")
         && (filename.eq_ignore_ascii_case(b"Rookies_A_temp.led")
             || filename.eq_ignore_ascii_case(b"CWHub_temp.led"))
     {
         // These placements repeat between peers and independent level loads.
         object_id(level, filename, lod, label, placement_key(matrix))
+    } else if let Some(source) = sources.authored.get(&owner) {
+        placement = source.position;
+        object_id(
+            level,
+            filename,
+            b"giz-blowup",
+            &source.name,
+            std::iter::empty(),
+        )
+    } else if filename
+        .get(filename.len().saturating_sub(9)..)
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b"_temp.led"))
+    {
+        let origin = if level == DESTROY_MALEVOLENCE_A
+            && filename.eq_ignore_ascii_case(b"DestroyMalevolence_A_temp.led")
+        {
+            sources.instance_offset
+        } else {
+            SEED.get()
+                .filter(|seed| seed.level == level && seed.scene == scene.address)
+                .map(|seed| seed.origin)
+        };
+        origin
+            .and_then(|offset| prefab_id(level, registry, filename, owner, offset))
+            .unwrap_or(0)
     } else {
         0
     };
@@ -396,6 +453,30 @@ fn record(
     })
 }
 
+fn first_prefab_instance(
+    scene: &environment_collision::Scene,
+    level: i32,
+    sources: &SceneSources,
+) -> Option<u32> {
+    use memory::{accessible, game_address, load};
+    let registry = unsafe { load::<usize>(game_address(0xf9dd10)) };
+    if !accessible(registry, 8 + 199 * 4, false) {
+        return None;
+    }
+    let mut first: Option<u32> = None;
+    let valid = scene.visit(|owner| {
+        if let Some(object) = record(scene, registry, level, owner, sources)
+            && let Ok(filename) = CStr::from_bytes_until_nul(&object.resource)
+            && let Some(number) = generated_instance(owner)
+            && first.is_none_or(|first| number < first)
+            && prefab_id(level, registry, filename.to_bytes(), owner, 0).is_some()
+        {
+            first = Some(number);
+        }
+    });
+    if valid { first } else { None }
+}
+
 fn snapshot(mut visitor: impl FnMut(Object)) -> Result<(), i32> {
     use memory::{accessible, game_address, load};
     if !in_inspection() {
@@ -411,10 +492,7 @@ fn snapshot(mut visitor: impl FnMut(Object)) -> Result<(), i32> {
         return Err(UNAVAILABLE);
     }
     let clones = environment_spawn::scene_clones(&scene);
-    let sources = (level == DESTROY_MALEVOLENCE_A)
-        .then(|| authored_placements(&scene))
-        .flatten()
-        .unwrap_or_default();
+    let sources = authored_placements(&scene).unwrap_or_default();
     scene
         .visit(|owner| {
             if !clones.contains(&owner)
