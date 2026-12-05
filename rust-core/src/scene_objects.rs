@@ -320,6 +320,19 @@ fn prefab_id(
                         .get(filename.len().checked_sub(4)?..)?
                         .eq_ignore_ascii_case(b".gsc")
                     {
+                        if let Some(position) = rts_prefab_position(level, filename, ordinal, owner)
+                        {
+                            return Some(object_id(
+                                level,
+                                level_resource,
+                                b"rts-gsc-placement",
+                                filename,
+                                ordinal
+                                    .to_le_bytes()
+                                    .into_iter()
+                                    .chain(position.into_iter().flat_map(i32::to_le_bytes)),
+                            ));
+                        }
                         return Some(object_id(
                             level,
                             level_resource,
@@ -343,6 +356,38 @@ fn prefab_id(
     None
 }
 
+fn rts_prefab_position(
+    level: i32,
+    resource: &[u8],
+    ordinal: u32,
+    owner: usize,
+) -> Option<[i32; 2]> {
+    if !matches!(level, 93 | 96 | 111) {
+        return None;
+    }
+
+    let resource = resource.rsplit(|&byte| byte == b'\\').next()?;
+    let generic = resource.eq_ignore_ascii_case(b"RTSGenericStuff_nxg.gsc");
+    let petals = generic && (2..=9).contains(&ordinal);
+    let fixed = (generic && matches!(ordinal, 29 | 30 | 33))
+        || (resource.eq_ignore_ascii_case(b"BuilderTNTDetonator_nxg.gsc") && ordinal <= 1)
+        || (resource.eq_ignore_ascii_case(b"BuilderDefault_nxg.gsc") && ordinal == 55)
+        || (resource.eq_ignore_ascii_case(b"BuilderPilon_nxg.gsc") && ordinal == 0);
+    if !petals && !fixed {
+        return None;
+    }
+
+    // The decoration's vertical pose can change during intro/reload. Petals
+    // have a separate POI per part and belong to the same 20-unit pad.
+    let [x, _, z] = unsafe { memory::load::<[f32; 3]>(owner + 0x70) };
+    if petals {
+        let pad = [x, z].map(|coordinate| (coordinate / 20.0).round());
+        return ((x - pad[0] * 20.0).abs() < 0.5 && (z - pad[1] * 20.0).abs() < 0.5)
+            .then(|| pad.map(|coordinate| coordinate as i32));
+    }
+    Some([x, z].map(|coordinate| (coordinate * 100.0).round() as i32))
+}
+
 fn actor_part_id(level: i32, filename: &[u8], label: &[u8], body: usize) -> Option<u64> {
     let entry = gameplay::multiplayer_export(c"clonewars_sdk_actor_part_v1");
     if entry == 0 {
@@ -358,6 +403,7 @@ fn actor_part_id(level: i32, filename: &[u8], label: &[u8], body: usize) -> Opti
         1 if producer != 0 => (b"actor-rig-spawn", [character, producer, serial, site]),
         1 => (b"actor-rig-slot", [character, slot, 0, 0]),
         2 => (b"actor-rig-authored", [character, 0, 0, 0]),
+        3 => (b"rts-gizmo-rig", [character, slot, producer, serial]),
         _ => return None,
     };
     Some(object_id(

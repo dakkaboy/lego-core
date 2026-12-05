@@ -156,6 +156,13 @@ C-3PO's four rig colliders resolve by the original scene actor even before
 Multiplayer has registered it. Use the existing actor API to inspect the actor
 itself and the spawn API to manage SDK-spawned clones.
 
+RTS pad rigs use their original gizmo and rig part when the native collider
+links to that gizmo. In Liberty on Ryloth A, Weapons Factory A, and The Zillo
+Beast A, the verified pad decorations and builder prefabs use their GSC, POI
+and horizontal placement. The named AAT turret in Liberty on Ryloth A and
+the turret on the original RTS pad in The Zillo Beast A use their scene actor
+identities.
+
 Check that `api->size` covers `gameplay`. Return the desired event bits from
 `lego_mod_init_v1` and query `available_events()` at `LEGO_READY`. The adapter
 checks the executable and the original instructions at each hook before
