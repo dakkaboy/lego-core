@@ -14,7 +14,7 @@ pub(crate) const CHARACTER_SPAWN: u32 = 8192;
 pub(crate) const SCRIPT_DISPATCH: u32 = 16384;
 pub(crate) const PLAYER_MODEL: u32 = 32768;
 const MAX_ARGUMENTS: usize = 16;
-const MAX_NAME: usize = 128;
+pub(crate) const MAX_NAME: usize = 128;
 
 #[repr(C)]
 pub(crate) struct Api {
@@ -37,7 +37,14 @@ pub(crate) struct Api {
         unsafe extern "C" fn(*const crate::model::environment_glb::Registration, *mut u64) -> i32,
     queue_glb_environment_spawn:
         unsafe extern "C" fn(*const crate::environment_spawn::Request) -> i32,
+    scene_list: unsafe extern "C" fn(*mut crate::scene_objects::Object, u32, *mut u32) -> i32,
+    scene_find: unsafe extern "C" fn(
+        *const crate::scene_objects::Query,
+        *mut crate::scene_objects::Object,
+    ) -> i32,
+    scene_get: unsafe extern "C" fn(u64, *mut crate::scene_objects::Object) -> i32,
 }
+const _: () = assert!(mem::offset_of!(Api, scene_list) == 60);
 
 pub(crate) static API: Api = Api {
     version: 1,
@@ -55,6 +62,9 @@ pub(crate) static API: Api = Api {
     environment_object_present: crate::environment_spawn::present,
     register_glb_environment: crate::model::environment_glb::register,
     queue_glb_environment_spawn: crate::environment_spawn::queue_glb,
+    scene_list: crate::scene_objects::list,
+    scene_find: crate::scene_objects::find,
+    scene_get: crate::scene_objects::get,
 };
 
 static AVAILABLE: AtomicU32 = AtomicU32::new(0);
@@ -80,6 +90,10 @@ extern "C" fn available_events() -> u32 {
     AVAILABLE.load(Ordering::Acquire)
 }
 
+pub(crate) fn enable_scene_inspection() {
+    AVAILABLE.fetch_or(crate::scene_objects::INSPECT_EVENT, Ordering::Release);
+}
+
 #[repr(C)]
 struct NpcSpawn {
     character: u32,
@@ -96,7 +110,7 @@ pub(crate) fn multiplayer_export(name: &CStr) -> usize {
 }
 
 unsafe extern "C" fn queue_npc_spawn(request: *const NpcSpawn) -> i32 {
-    if request.is_null() {
+    if request.is_null() || crate::scene_objects::in_inspection() {
         return 0;
     }
     let address = multiplayer_export(c"clonewars_sdk_queue_spawn");
@@ -372,7 +386,7 @@ unsafe extern "C" fn submit_player_model(
     unsafe { native(rig, world, count, layers, joints, previous, a, b, c, d, e) }
 }
 
-fn copy_name(address: usize, output: &mut [u8; MAX_NAME]) -> Option<()> {
+pub(crate) fn copy_name(address: usize, output: &mut [u8; MAX_NAME]) -> Option<()> {
     if !memory::accessible(address, MAX_NAME, false) {
         return None;
     }

@@ -98,6 +98,24 @@ renderer in co-op.
 
 ### Gameplay hooks
 
+Subscribe to `LEGO_SCENE_INSPECT` to read scene objects on the simulation
+thread. The event passes the level ID as `value`. In co-op it runs on both
+peers with a Multiplayer build that supports the scene inspection event.
+Check that `gameplay->size` covers `scene_get` before using the inspection API.
+
+`scene_list` lists supported native LED objects with scene bodies. Pass a
+null buffer and zero capacity to get the required row count. `scene_find`
+takes a collision object name and an optional radius around its scene placement.
+If multiple objects match, it returns `LEGO_SCENE_AMBIGUOUS`. The SDK
+assigns IDs to verified `Shiny_S_Crate_2` placements in Rookies A and the
+Republic hub. Destroy Malevolence A uses the original named GIZ Blowup records
+linked to the objects in the temporary LED scene. Those records supply
+`placement`, including for moving objects. Other rows report the scene owner's
+placement and return zero when no authored ID is available. `scene_get`
+resolves a nonzero ID in the current scene. `position` is the current physics
+body's location. Both locations use game coordinates. Native actors and
+SDK-spawned clones use their existing APIs.
+
 Check that `api->size` covers `gameplay`. Return the desired event bits from
 `lego_mod_init_v1` and query `available_events()` at `LEGO_READY`. The adapter
 checks the executable and the original instructions at each hook before

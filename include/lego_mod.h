@@ -14,7 +14,9 @@ enum LegoEvent { LEGO_READY=1, LEGO_DEVICE_CREATED=2, LEGO_DEVICE_RESET=4,
     LEGO_PRESENT=64, LEGO_MESSAGE=128, LEGO_SIMULATION_TICK=256, LEGO_BEFORE_PLAYER_INPUT=512,
     /* The Enhanced scene transport emits this before compositing each view.
        value is the borrowed IDirect3DDevice9. Restore any render state used. */
-    LEGO_SCENE_DRAW=65536 };
+    LEGO_SCENE_DRAW=65536,
+    /* Read-only scene inspection on the simulation thread. value is the level ID. */
+    LEGO_SCENE_INSPECT=131072 };
 typedef struct LegoSceneDrawV1 {
     float world_to_clip[16];
     uint32_t width, height, view;

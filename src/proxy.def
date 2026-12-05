@@ -11,6 +11,7 @@ D3DPERF_GetStatus
 D3DPERF_QueryRepeatFrame
 DebugSetMute
 lego_core_simulation_tick_v1
+lego_core_scene_inspect_v1
 lego_core_collider_fingerprint_v1
 lego_core_veto_hooks_v1
 lego_core_apply_live_collider_v1

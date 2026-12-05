@@ -185,6 +185,7 @@ extern "thiscall" fn solo_tick(flow: usize) {
     let native: unsafe extern "thiscall" fn(usize) =
         unsafe { mem::transmute(game_address(ORIGINAL_TICK)) };
     unsafe { native(flow) };
+    lego_core_scene_inspect_v1();
     lego_core_simulation_tick_v1();
 }
 
@@ -216,13 +217,21 @@ pub(crate) fn in_ready() -> bool {
 }
 
 pub(crate) fn ready(multiplayer: bool) {
-    if !multiplayer && lego_core_events_wants(256) != 0 {
-        game_patch::apply(&[Patch::game_branch(
+    let inspection = lego_core_events_wants(crate::scene_objects::INSPECT_EVENT) != 0;
+    let solo_tick_hook = !multiplayer
+        && (inspection || lego_core_events_wants(256) != 0)
+        && game_patch::apply(&[Patch::game_branch(
             TICK_CALL,
             ORIGINAL_TICK,
             solo_tick as *const () as usize,
             0xe8,
         )]);
+    if solo_tick_hook
+        || (multiplayer
+            && crate::gameplay::multiplayer_export(c"clonewars_sdk_scene_inspect_supported_v1")
+                != 0)
+    {
+        crate::gameplay::enable_scene_inspection();
     }
     crate::gameplay::install(multiplayer);
     game_menu::install_back();
@@ -242,6 +251,19 @@ pub(crate) fn ready(multiplayer: bool) {
 #[unsafe(no_mangle)]
 extern "C" fn lego_core_simulation_tick_v1() {
     unsafe { lego_core_events_emit(256, 0, ptr::null()) };
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn lego_core_scene_inspect_v1() {
+    let event = crate::scene_objects::INSPECT_EVENT;
+    if lego_core_events_wants(event) != 0 && supported() {
+        let level = observed_level();
+        if level >= 0 {
+            crate::scene_objects::dispatch(|| unsafe {
+                lego_core_events_emit(event, level as usize, ptr::null());
+            });
+        }
+    }
 }
 
 #[unsafe(no_mangle)]

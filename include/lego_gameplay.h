@@ -79,6 +79,31 @@ typedef struct LegoPlayerReplacementStatsV1 {
     uint32_t draws, deformed_frames, suppressed_submissions;
 } LegoPlayerReplacementStatsV1;
 
+enum LegoSceneResult {
+    LEGO_SCENE_OK = 1,
+    LEGO_SCENE_NOT_FOUND = 0,
+    LEGO_SCENE_INVALID_ARGUMENT = -1,
+    LEGO_SCENE_UNAVAILABLE = -2,
+    LEGO_SCENE_AMBIGUOUS = -3,
+    LEGO_SCENE_BUFFER_TOO_SMALL = -4
+};
+enum LegoSceneQueryFlags { LEGO_SCENE_NEAR_PLACEMENT = 1 };
+
+typedef struct LegoSceneQueryV1 {
+    char name[128];
+    uint32_t flags;
+    /* With LEGO_SCENE_NEAR_PLACEMENT, look within this radius in game units. */
+    float placement[3], radius;
+} LegoSceneQueryV1;
+
+typedef struct LegoSceneObjectV1 {
+    uint64_t id; /* Zero when this object type has no stable ID. */
+    int32_t level;
+    /* Authored placement where available, and current physics body location. */
+    float placement[3], position[3];
+    char name[128], resource[128];
+} LegoSceneObjectV1;
+
 typedef struct LegoGameplayApiV1 {
     uint32_t version, size;
     /* Returns a mask of installed LegoGameplayEvent values. Query from READY. */
@@ -129,4 +154,13 @@ typedef struct LegoGameplayApiV1 {
     /* Queue on the host's synchronized tick. Set template_key to the asset key
        returned by registration. The model and collider last until level unload. */
     int (__cdecl *queue_glb_environment_spawn)(const LegoEnvironmentSpawnV1 *request);
+    /* Read-only inspection of native LED objects with supported scene bodies.
+       Call during LEGO_SCENE_INSPECT. Pass NULL, 0 to query the row count.
+       With an undersized buffer only count is written. List order is unspecified. */
+    int32_t (__cdecl *scene_list)(LegoSceneObjectV1 *output, uint32_t capacity, uint32_t *count);
+    /* Names match ASCII case-insensitively. A nonunique match is ambiguous. */
+    int32_t (__cdecl *scene_find)(const LegoSceneQueryV1 *query, LegoSceneObjectV1 *output);
+    /* IDs describe an authored placement in a level, independently of local
+       addresses. A lookup resolves the currently loaded matching instance. */
+    int32_t (__cdecl *scene_get)(uint64_t id, LegoSceneObjectV1 *output);
 } LegoGameplayApiV1;

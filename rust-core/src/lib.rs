@@ -14,5 +14,6 @@ mod game_patch;
 mod gameplay;
 mod loader;
 mod model;
+mod scene_objects;
 
 mod settings;

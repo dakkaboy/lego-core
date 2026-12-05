@@ -330,6 +330,7 @@ unsafe extern "thiscall" fn construct(shape: usize, original: *const Descriptor)
 pub(crate) struct Scene {
     pub(crate) address: usize,
     pub(crate) physics: usize,
+    pub(crate) container: usize,
     count: u32,
 }
 
@@ -367,6 +368,7 @@ pub(crate) fn current_scene() -> Option<Scene> {
     Some(Scene {
         address: scene,
         physics,
+        container,
         count,
     })
 }
@@ -399,6 +401,18 @@ pub(crate) fn live_body(key: u64) -> Option<(usize, usize, usize)> {
     use memory::{accessible, game_address, load};
     let scene = current_scene()?;
     let physics = scene.physics;
+    let live_descriptors: Vec<_> = REPLACEMENTS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|entry| !entry.at_load)
+        .map(|entry| {
+            (
+                std::ptr::from_ref(&*entry.mesh.descriptor) as usize,
+                entry.key,
+            )
+        })
+        .collect();
     let mut found = None;
     let mut ambiguous = false;
     let clones = crate::environment_spawn::scene_clones(&scene);
@@ -425,9 +439,18 @@ pub(crate) fn live_body(key: u64) -> Option<(usize, usize, usize)> {
         if !accessible(shape, 0x84, true)
             || unsafe { load::<usize>(shape) } != game_address(0xc69874)
             || unsafe { load::<usize>(shape + 0x60) } != 0
-            || original_key(unsafe { load::<usize>(shape + 0x80) } as *const Descriptor)
-                != Some(key)
         {
+            return;
+        }
+        // A live swap installs the registered descriptor on the same body.
+        // Its address uniquely identifies this registration even if two meshes have identical bytes.
+        let descriptor = unsafe { load::<usize>(shape + 0x80) };
+        let body_key = live_descriptors
+            .iter()
+            .find(|&&(address, _)| address == descriptor)
+            .map(|&(_, original)| original)
+            .or_else(|| original_key(descriptor as *const Descriptor));
+        if body_key != Some(key) {
             return;
         }
         if found.replace((physics, body, shape)).is_some() {

@@ -1,0 +1,450 @@
+use crate::{environment_collision, environment_spawn, game, game_memory as memory, gameplay};
+use std::{cell::Cell, collections::HashMap, ffi::CStr};
+
+pub(crate) const INSPECT_EVENT: u32 = 131072;
+const OK: i32 = 1;
+const NOT_FOUND: i32 = 0;
+const INVALID_ARGUMENT: i32 = -1;
+const UNAVAILABLE: i32 = -2;
+const AMBIGUOUS: i32 = -3;
+const BUFFER_TOO_SMALL: i32 = -4;
+const NEAR_PLACEMENT: u32 = 1;
+const NAME: usize = gameplay::MAX_NAME;
+const DESTROY_MALEVOLENCE_A: i32 = 46;
+
+thread_local! {
+    static INSPECTING: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn dispatch(emit: impl FnOnce()) {
+    INSPECTING.with(|active| {
+        if !active.replace(true) {
+            emit();
+            active.set(false);
+        }
+    });
+}
+
+pub(crate) fn in_inspection() -> bool {
+    INSPECTING.get()
+}
+
+#[repr(C)]
+pub(crate) struct Query {
+    name: [u8; NAME],
+    flags: u32,
+    placement: [f32; 3],
+    radius: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Object {
+    id: u64,
+    level: i32,
+    placement: [f32; 3],
+    position: [f32; 3],
+    name: [u8; NAME],
+    resource: [u8; NAME],
+}
+const _: () = assert!(size_of::<Query>() == 148 && size_of::<Object>() == 296);
+
+fn object_id(
+    level: i32,
+    resource: &[u8],
+    entry: &[u8],
+    name: &[u8],
+    key: impl Iterator<Item = u8>,
+) -> u64 {
+    level
+        .to_le_bytes()
+        .into_iter()
+        .chain([resource, entry, name].into_iter().flat_map(|text| {
+            (text.len() as u32)
+                .to_le_bytes()
+                .into_iter()
+                .chain(text.iter().map(u8::to_ascii_lowercase))
+        }))
+        .chain(key)
+        .fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        })
+        .max(1)
+}
+
+fn placement_key(matrix: [f32; 16]) -> impl Iterator<Item = u8> {
+    matrix
+        .into_iter()
+        .flat_map(|value| (if value == 0.0 { 0 } else { value.to_bits() }).to_le_bytes())
+}
+
+#[derive(Clone, Copy)]
+struct AuthoredPlacement {
+    name: [u8; 32],
+    position: [f32; 3],
+}
+
+fn authored_placements(
+    scene: &environment_collision::Scene,
+) -> Option<HashMap<usize, AuthoredPlacement>> {
+    use memory::{accessible, game_address, load};
+    let world = unsafe { load::<usize>(scene.container + 0xc) };
+    let registry = unsafe { load::<usize>(game_address(0xe90184)) };
+    if !accessible(world, 0x404, false) || !accessible(registry, 0x2c, false) {
+        return None;
+    }
+    let count = unsafe { load::<usize>(registry + 0x28) };
+    let handle = unsafe { load::<usize>(world + 0x400) };
+    if !(2..=4096).contains(&count) || !accessible(handle, 4, false) {
+        return None;
+    }
+    let table = unsafe { load::<usize>(handle) };
+    if !accessible(table, count * 4, false) {
+        return None;
+    }
+    // The Blowup manager owns the already loaded GIZ instances.
+    let manager = unsafe { load::<usize>(table + 4) };
+    if !accessible(manager, 0x28, false) {
+        return None;
+    }
+    let mut records = HashMap::new();
+    let mut owners = HashMap::new();
+    let mut node = unsafe { load::<usize>(manager + 0x24) };
+    for _ in 0..65536 {
+        if node == 0 {
+            return Some(
+                owners
+                    .into_iter()
+                    .filter_map(|(owner, placement)| {
+                        let key = placement?;
+                        records
+                            .get(&key)
+                            .copied()
+                            .flatten()
+                            .map(|record| (owner, record))
+                    })
+                    .collect(),
+            );
+        }
+        if !accessible(node, 0x2c, false) {
+            return None;
+        }
+        if unsafe { load::<usize>(node) } == game_address(0xad953c) {
+            if !accessible(node, 0x8c, false) || unsafe { load::<usize>(node + 0x28) } != manager {
+                return None;
+            }
+            let mut name = unsafe { load::<[u8; 32]>(node + 0x30) };
+            let position = unsafe { load::<[f32; 3]>(node + 0x50) };
+            if let Some(len) = name.iter().position(|byte| *byte == 0)
+                && len != 0
+                // The engine assigns #cg_ names to generated instances.
+                && name[0] != b'#'
+                && name[..len].iter().all(u8::is_ascii_graphic)
+                && position.iter().all(|value| value.is_finite())
+            {
+                name[len..].fill(0);
+                name.make_ascii_lowercase();
+                let model = unsafe { load::<usize>(node + 0x88) };
+                let record = AuthoredPlacement { name, position };
+                records
+                    .entry(name)
+                    .and_modify(|value| *value = None)
+                    .or_insert(Some(record));
+                if accessible(model, 0x40, false) {
+                    let owner = unsafe { load::<usize>(model + 0x3c) };
+                    if accessible(owner, 0x1c, false)
+                        && unsafe { load::<usize>(owner) } == game_address(0xc20f64)
+                        && unsafe { load::<usize>(owner + 0x18) } == model
+                    {
+                        owners
+                            .entry(owner)
+                            .and_modify(|value| *value = None)
+                            .or_insert(Some(name));
+                    }
+                }
+            }
+        }
+        node = unsafe { load::<usize>(node + 0x24) };
+    }
+    None
+}
+
+fn record(
+    scene: &environment_collision::Scene,
+    registry: usize,
+    level: i32,
+    owner: usize,
+    authored: Option<&AuthoredPlacement>,
+) -> Option<Object> {
+    use memory::{accessible, game_address, load};
+    if !accessible(owner, 0x1a4, false) || unsafe { load::<usize>(owner) } != game_address(0xc20f64)
+    {
+        return None;
+    }
+    let body = unsafe { load::<usize>(owner + 0x1a0) };
+    if !accessible(body, 0xa0, false)
+        || unsafe { load::<usize>(body) } != game_address(0xc69eac)
+        || unsafe { load::<usize>(body + 0x28) } != owner
+        || unsafe { load::<usize>(body + 0x2c) } != scene.physics
+        || !matches!(unsafe { load::<u8>(body + 0x19) } & 0x60, 0x20 | 0x40)
+    {
+        return None;
+    }
+    let index = usize::from(unsafe { load::<u8>(owner + 6) });
+    if index >= 199 {
+        return None;
+    }
+    let entry = unsafe { load::<usize>(registry + 8 + index * 4) };
+    if !accessible(entry, 0x58, false)
+        || unsafe { load::<usize>(entry + 0x54) } != scene.container
+        || unsafe { load::<usize>(entry + 0x4c) } != 0
+    {
+        return None;
+    }
+    let table = unsafe { load::<usize>(entry) };
+    if !accessible(table, 8, false) || unsafe { load::<usize>(table + 4) } != game_address(0x45cf20)
+    {
+        return None;
+    }
+    let mut name = [0; NAME];
+    let mut resource = [0; NAME];
+    let mut entry_name = [0; NAME];
+    gameplay::copy_name(unsafe { load(body + 0x1c) }, &mut name)?;
+    gameplay::copy_name(unsafe { load(entry + 0x34) }, &mut resource)?;
+    gameplay::copy_name(unsafe { load(entry + 0x40) }, &mut entry_name)?;
+    let label = CStr::from_bytes_until_nul(&name).ok()?.to_bytes();
+    let filename = CStr::from_bytes_until_nul(&resource).ok()?.to_bytes();
+    let lod = CStr::from_bytes_until_nul(&entry_name).ok()?.to_bytes();
+    if label.is_empty()
+        || !filename
+            .get(filename.len().checked_sub(4)?..)?
+            .eq_ignore_ascii_case(b".led")
+    {
+        return None;
+    }
+    let matrix = unsafe { load::<[f32; 16]>(owner + 0x40) };
+    let position = unsafe { load::<[f32; 3]>(body + 0x70) };
+    if !matrix
+        .iter()
+        .chain(&position)
+        .all(|value| value.is_finite())
+    {
+        return None;
+    }
+    let mut placement = [matrix[12], matrix[13], matrix[14]];
+    let id = if let Some(source) =
+        authored.filter(|_| filename.eq_ignore_ascii_case(b"DestroyMalevolence_A_temp.led"))
+    {
+        placement = source.position;
+        object_id(
+            level,
+            filename,
+            b"giz-blowup",
+            &source.name,
+            std::iter::empty(),
+        )
+    } else if label.eq_ignore_ascii_case(b"Shiny_S_Crate_2")
+        && (filename.eq_ignore_ascii_case(b"Rookies_A_temp.led")
+            || filename.eq_ignore_ascii_case(b"CWHub_temp.led"))
+    {
+        // These placements repeat between peers and independent level loads.
+        object_id(level, filename, lod, label, placement_key(matrix))
+    } else {
+        0
+    };
+    let name_length = label.len();
+    let resource_length = filename.len();
+    name[name_length..].fill(0);
+    resource[resource_length..].fill(0);
+    Some(Object {
+        id,
+        level,
+        placement,
+        position,
+        name,
+        resource,
+    })
+}
+
+fn snapshot(mut visitor: impl FnMut(Object)) -> Result<(), i32> {
+    use memory::{accessible, game_address, load};
+    if !in_inspection() {
+        return Err(UNAVAILABLE);
+    }
+    let level = game::observed_level();
+    if level < 0 {
+        return Err(UNAVAILABLE);
+    }
+    let scene = environment_collision::current_scene().ok_or(UNAVAILABLE)?;
+    let registry = unsafe { load::<usize>(game_address(0xf9dd10)) };
+    if !accessible(registry, 8 + 199 * 4, false) {
+        return Err(UNAVAILABLE);
+    }
+    let clones = environment_spawn::scene_clones(&scene);
+    let authored = (level == DESTROY_MALEVOLENCE_A)
+        .then(|| authored_placements(&scene))
+        .flatten()
+        .unwrap_or_default();
+    scene
+        .visit(|owner| {
+            if !clones.contains(&owner)
+                && let Some(data) = record(&scene, registry, level, owner, authored.get(&owner))
+            {
+                visitor(data);
+            }
+        })
+        .then_some(())
+        .ok_or(UNAVAILABLE)
+}
+
+pub(crate) unsafe extern "C" fn list(output: *mut Object, capacity: u32, count: *mut u32) -> i32 {
+    if count.is_null() || (capacity != 0 && output.is_null()) {
+        return INVALID_ARGUMENT;
+    }
+    let mut found = 0;
+    let mut objects = Vec::new();
+    if let Err(status) = snapshot(|object| {
+        if found < capacity {
+            objects.push(object);
+        }
+        found += 1;
+    }) {
+        return status;
+    }
+    unsafe { count.write(found) };
+    if capacity == 0 {
+        return OK;
+    }
+    if found > capacity {
+        return BUFFER_TOO_SMALL;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(objects.as_ptr(), output, objects.len()) };
+    OK
+}
+
+fn select(output: *mut Object, mut matches: impl FnMut(&Object) -> bool) -> i32 {
+    let mut found = None;
+    let mut ambiguous = false;
+    if let Err(status) = snapshot(|object| {
+        if matches(&object) {
+            ambiguous |= found.replace(object).is_some();
+        }
+    }) {
+        return status;
+    }
+    if ambiguous {
+        return AMBIGUOUS;
+    }
+    if let Some(record) = found {
+        // The FFI callers validate the output before querying.
+        unsafe { output.write(record) };
+        OK
+    } else {
+        NOT_FOUND
+    }
+}
+
+pub(crate) unsafe extern "C" fn find(query: *const Query, output: *mut Object) -> i32 {
+    let Some(query) = (unsafe { query.as_ref() }) else {
+        return INVALID_ARGUMENT;
+    };
+    let Ok(name) = CStr::from_bytes_until_nul(&query.name) else {
+        return INVALID_ARGUMENT;
+    };
+    let near = query.flags == NEAR_PLACEMENT;
+    if output.is_null()
+        || name.is_empty()
+        || query.flags & !NEAR_PLACEMENT != 0
+        || (near
+            && (!query.radius.is_finite()
+                || query.radius < 0.0
+                || query.radius > 16384.0
+                || !query.placement.iter().all(|value| value.is_finite())))
+    {
+        return INVALID_ARGUMENT;
+    }
+    select(output, |object| {
+        let label =
+            CStr::from_bytes_until_nul(&object.name).expect("scene object name is terminated");
+        label.to_bytes().eq_ignore_ascii_case(name.to_bytes())
+            && (!near
+                || object
+                    .placement
+                    .iter()
+                    .zip(query.placement)
+                    .map(|(value, near)| (value - near).powi(2))
+                    .sum::<f32>()
+                    <= query.radius.powi(2))
+    })
+}
+
+pub(crate) unsafe extern "C" fn get(id: u64, output: *mut Object) -> i32 {
+    if id == 0 || output.is_null() {
+        return INVALID_ARGUMENT;
+    }
+    select(output, |object| object.id == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identity_uses_authored_resource_and_placement() {
+        let mut matrix = [0.0; 16];
+        matrix[15] = 1.0;
+        let rookies = object_id(
+            15,
+            b"Rookies_A_temp.led",
+            b"scene",
+            b"Shiny_S_Crate_2",
+            placement_key(matrix),
+        );
+        matrix[1] = -0.0;
+        assert_eq!(
+            rookies,
+            object_id(
+                15,
+                b"ROOKIES_A_TEMP.LED",
+                b"scene",
+                b"shiny_s_crate_2",
+                placement_key(matrix)
+            )
+        );
+        assert_ne!(
+            rookies,
+            object_id(
+                46,
+                b"DestroyMalevolence_A_temp.led",
+                b"scene",
+                b"Shiny_S_Crate_2",
+                placement_key(matrix)
+            )
+        );
+        matrix[12] = 1.0;
+        assert_ne!(
+            rookies,
+            object_id(
+                15,
+                b"Rookies_A_temp.led",
+                b"scene",
+                b"Shiny_S_Crate_2",
+                placement_key(matrix)
+            )
+        );
+    }
+
+    #[test]
+    fn refuses_live_reads_outside_inspection() {
+        let mut count = 10;
+        assert_eq!(
+            unsafe { list(std::ptr::null_mut(), 0, &mut count) },
+            UNAVAILABLE
+        );
+        assert_eq!(count, 10);
+        assert_eq!(
+            unsafe { list(std::ptr::null_mut(), 1, &mut count) },
+            INVALID_ARGUMENT
+        );
+    }
+}
