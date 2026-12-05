@@ -415,6 +415,26 @@ fn actor_part_id(level: i32, filename: &[u8], label: &[u8], body: usize) -> Opti
     ))
 }
 
+fn effect_id(level: i32, body: usize) -> Option<u64> {
+    let entry = gameplay::multiplayer_export(c"clonewars_sdk_effect_birth_v1");
+    if entry == 0 {
+        return None;
+    }
+    let resolve: unsafe extern "C" fn(usize, *mut [u32; 3]) -> i32 =
+        unsafe { std::mem::transmute(entry) };
+    let mut birth = [0; 3];
+    if unsafe { resolve(body, &mut birth) } != 1 {
+        return None;
+    }
+    Some(object_id(
+        level,
+        b"",
+        b"effect-birth",
+        b"",
+        birth.into_iter().flat_map(u32::to_le_bytes),
+    ))
+}
+
 fn rts_pad_placement(
     level: i32,
     filename: &[u8],
@@ -543,6 +563,11 @@ fn record(
         && unsafe { load::<usize>(body + 0x30) } != 0
     {
         actor_part_id(level, filename, label, body).unwrap_or(0)
+    } else {
+        id
+    };
+    let id = if id == 0 {
+        effect_id(level, body).unwrap_or(0)
     } else {
         id
     };

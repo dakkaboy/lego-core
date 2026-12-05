@@ -163,6 +163,10 @@ and horizontal placement. The named AAT turret in Liberty on Ryloth A and
 the turret on the original RTS pad in The Zillo Beast A use their scene actor
 identities.
 
+Debris tracked by Multiplayer receives an ID for its synchronized birth.
+That ID belongs to one level load. Look up a new ID after a reload or when
+the game creates a replacement piece.
+
 Check that `api->size` covers `gameplay`. Return the desired event bits from
 `lego_mod_init_v1` and query `available_events()` at `LEGO_READY`. The adapter
 checks the executable and the original instructions at each hook before
