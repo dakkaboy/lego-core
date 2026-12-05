@@ -84,9 +84,41 @@ struct AuthoredPlacement {
     position: [f32; 3],
 }
 
-fn authored_placements(
-    scene: &environment_collision::Scene,
-) -> Option<HashMap<usize, AuthoredPlacement>> {
+#[derive(Default)]
+struct SceneSources {
+    authored: HashMap<usize, AuthoredPlacement>,
+    instance_offset: Option<i64>,
+}
+
+fn generated_instance(owner: usize) -> Option<u32> {
+    use memory::{accessible, load};
+    let generated = unsafe { load::<usize>(owner + 0xc) };
+    if !accessible(generated, 1, false) {
+        return None;
+    }
+    let length = usize::from(unsafe { load::<u8>(generated) });
+    if !(4..=12).contains(&length) || !accessible(generated, length, false) {
+        return None;
+    }
+    let name = unsafe { std::slice::from_raw_parts((generated + 1) as *const u8, length - 1) };
+    let digits = name.strip_prefix(b"#")?.strip_suffix(b"\0")?;
+    std::str::from_utf8(digits).ok()?.parse().ok()
+}
+
+fn reference_instance(name: &[u8; 32]) -> Option<u32> {
+    // Named GIZ records give a fixed origin for the loader's consecutive
+    // prefab numbers. The game advances their common offset on every reload.
+    match CStr::from_bytes_until_nul(name).ok()?.to_bytes() {
+        b"ishiny_s_crate_2_bl10" => Some(434),
+        b"iengineside_l_bl" => Some(516),
+        b"iengineside_r_bl" => Some(517),
+        b"ishiny_s_crate_2_bl" => Some(520),
+        b"ishiny_s_crate_2_bl1" => Some(521),
+        _ => None,
+    }
+}
+
+fn authored_placements(scene: &environment_collision::Scene) -> Option<SceneSources> {
     use memory::{accessible, game_address, load};
     let world = unsafe { load::<usize>(scene.container + 0xc) };
     let registry = unsafe { load::<usize>(game_address(0xe90184)) };
@@ -112,19 +144,30 @@ fn authored_placements(
     let mut node = unsafe { load::<usize>(manager + 0x24) };
     for _ in 0..65536 {
         if node == 0 {
-            return Some(
-                owners
-                    .into_iter()
-                    .filter_map(|(owner, placement)| {
-                        let key = placement?;
-                        records
-                            .get(&key)
-                            .copied()
-                            .flatten()
-                            .map(|record| (owner, record))
-                    })
-                    .collect(),
-            );
+            let authored: HashMap<usize, AuthoredPlacement> = owners
+                .into_iter()
+                .filter_map(|(owner, placement)| {
+                    let key = placement?;
+                    records
+                        .get(&key)
+                        .copied()
+                        .flatten()
+                        .map(|record| (owner, record))
+                })
+                .collect();
+            let mut offsets = authored.iter().filter_map(|(&owner, record)| {
+                Some(
+                    i64::from(generated_instance(owner)?)
+                        - i64::from(reference_instance(&record.name)?),
+                )
+            });
+            let instance_offset = offsets
+                .next()
+                .filter(|first| offsets.all(|offset| offset == *first));
+            return Some(SceneSources {
+                authored,
+                instance_offset,
+            });
         }
         if !accessible(node, 0x2c, false) {
             return None;
@@ -169,19 +212,15 @@ fn authored_placements(
     None
 }
 
-fn prefab_id(level: i32, registry: usize, level_resource: &[u8], owner: usize) -> Option<u64> {
+fn prefab_id(
+    level: i32,
+    registry: usize,
+    level_resource: &[u8],
+    owner: usize,
+    instance_offset: i64,
+) -> Option<u64> {
     use memory::{accessible, game_address, load};
-    let generated = unsafe { load::<usize>(owner + 0xc) };
-    if !accessible(generated, 1, false) {
-        return None;
-    }
-    let length = usize::from(unsafe { load::<u8>(generated) });
-    if !(4..=12).contains(&length) || !accessible(generated, length, false) {
-        return None;
-    }
-    let name = unsafe { std::slice::from_raw_parts((generated + 1) as *const u8, length - 1) };
-    let digits = name.strip_prefix(b"#")?.strip_suffix(b"\0")?;
-    let instance = std::str::from_utf8(digits).ok()?.parse::<u32>().ok()?;
+    let instance = u32::try_from(i64::from(generated_instance(owner)?) - instance_offset).ok()?;
 
     let resource = unsafe { load::<usize>(owner + 0x2c) };
     let poi = unsafe { load::<usize>(owner + 0x30) };
@@ -258,7 +297,7 @@ fn record(
     registry: usize,
     level: i32,
     owner: usize,
-    authored: Option<&AuthoredPlacement>,
+    sources: &SceneSources,
 ) -> Option<Object> {
     use memory::{accessible, game_address, load};
     if !accessible(owner, 0x1a4, false) || unsafe { load::<usize>(owner) } != game_address(0xc20f64)
@@ -316,21 +355,24 @@ fn record(
         return None;
     }
     let mut placement = [matrix[12], matrix[13], matrix[14]];
-    let id = if let Some(source) =
-        authored.filter(|_| filename.eq_ignore_ascii_case(b"DestroyMalevolence_A_temp.led"))
-    {
-        placement = source.position;
-        object_id(
-            level,
-            filename,
-            b"giz-blowup",
-            &source.name,
-            std::iter::empty(),
-        )
-    } else if level == DESTROY_MALEVOLENCE_A
+    let id = if level == DESTROY_MALEVOLENCE_A
         && filename.eq_ignore_ascii_case(b"DestroyMalevolence_A_temp.led")
     {
-        prefab_id(level, registry, filename, owner).unwrap_or(0)
+        if let Some(source) = sources.authored.get(&owner) {
+            placement = source.position;
+            object_id(
+                level,
+                filename,
+                b"giz-blowup",
+                &source.name,
+                std::iter::empty(),
+            )
+        } else {
+            sources
+                .instance_offset
+                .and_then(|offset| prefab_id(level, registry, filename, owner, offset))
+                .unwrap_or(0)
+        }
     } else if label.eq_ignore_ascii_case(b"Shiny_S_Crate_2")
         && (filename.eq_ignore_ascii_case(b"Rookies_A_temp.led")
             || filename.eq_ignore_ascii_case(b"CWHub_temp.led"))
@@ -369,14 +411,14 @@ fn snapshot(mut visitor: impl FnMut(Object)) -> Result<(), i32> {
         return Err(UNAVAILABLE);
     }
     let clones = environment_spawn::scene_clones(&scene);
-    let authored = (level == DESTROY_MALEVOLENCE_A)
+    let sources = (level == DESTROY_MALEVOLENCE_A)
         .then(|| authored_placements(&scene))
         .flatten()
         .unwrap_or_default();
     scene
         .visit(|owner| {
             if !clones.contains(&owner)
-                && let Some(data) = record(&scene, registry, level, owner, authored.get(&owner))
+                && let Some(data) = record(&scene, registry, level, owner, &sources)
             {
                 visitor(data);
             }
