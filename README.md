@@ -167,6 +167,13 @@ Debris tracked by Multiplayer receives an ID for its synchronized birth.
 That ID belongs to one level load. Look up a new ID after a reload or when
 the game creates a replacement piece.
 
+`scene_list` reflects the bodies active at the time of inspection. To verify
+the identity of an RTS unit across loads, compare its parts after the same
+native spawn order has run in each load. For example, the Homing Spider
+Droid in Battle of Geonosis has 15 colliders that appear together when its
+RTS order runs. The order can finish on a different simulation tick after
+a reload.
+
 Check that `api->size` covers `gameplay`. Return the desired event bits from
 `lego_mod_init_v1` and query `available_events()` at `LEGO_READY`. The adapter
 checks the executable and the original instructions at each hook before
