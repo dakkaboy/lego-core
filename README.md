@@ -125,10 +125,12 @@ If multiple objects match, it returns `LEGO_SCENE_AMBIGUOUS`. The SDK
 assigns IDs to verified `Shiny_S_Crate_2` placements in Rookies A and the
 Republic hub. Destroy Malevolence A uses the original named GIZ Blowup records
 linked to the objects in the temporary LED scene. Those records supply
-`placement`, including for moving objects. Other rows report the scene owner's
-placement and return zero when no authored ID is available. `scene_get`
-resolves a nonzero ID in the current scene. `position` is the current physics
-body's location. Both locations use game coordinates. Native actors and
+`placement`, including for moving objects. In that same area, other prefab
+instances use their original GSC resource, POI index and native instance number
+as the ID source. Their `placement` comes from the current scene owner. An ID
+of zero means the SDK lacks a confirmed source. `scene_get` resolves a nonzero
+ID in the current scene. `position` is the current physics body's location.
+Both locations use game coordinates. Native actors and
 SDK-spawned clones use their existing APIs.
 
 Check that `api->size` covers `gameplay`. Return the desired event bits from

@@ -169,6 +169,90 @@ fn authored_placements(
     None
 }
 
+fn prefab_id(level: i32, registry: usize, level_resource: &[u8], owner: usize) -> Option<u64> {
+    use memory::{accessible, game_address, load};
+    let generated = unsafe { load::<usize>(owner + 0xc) };
+    if !accessible(generated, 1, false) {
+        return None;
+    }
+    let length = usize::from(unsafe { load::<u8>(generated) });
+    if !(4..=12).contains(&length) || !accessible(generated, length, false) {
+        return None;
+    }
+    let name = unsafe { std::slice::from_raw_parts((generated + 1) as *const u8, length - 1) };
+    let digits = name.strip_prefix(b"#")?.strip_suffix(b"\0")?;
+    let instance = std::str::from_utf8(digits).ok()?.parse::<u32>().ok()?;
+
+    let resource = unsafe { load::<usize>(owner + 0x2c) };
+    let poi = unsafe { load::<usize>(owner + 0x30) };
+    if !accessible(resource, 0x738, false) || !accessible(poi, 0xe0, false) {
+        return None;
+    }
+    let runtime = unsafe { load::<usize>(resource + 0x6f8) };
+    if !accessible(runtime, 0x70, false) {
+        return None;
+    }
+    let count = unsafe { load::<usize>(runtime + 0x68) };
+    let array = unsafe { load::<usize>(runtime + 0x6c) };
+    let offset = poi.checked_sub(array)?;
+    if array == 0 || count == 0 || count > 65536 || offset >= count * 0xe0 || offset % 0xe0 != 0 {
+        return None;
+    }
+    let ordinal = (offset / 0xe0) as u32;
+
+    // Follow cloned models to the GSC whose runtime owns this exact POI.
+    let mut model = unsafe { load::<usize>(owner + 0x18) };
+    for _ in 0..8 {
+        if !accessible(model, 0x4c, false)
+            || unsafe { load::<usize>(model) } != game_address(0xc50344)
+        {
+            return None;
+        }
+        let receiver = unsafe { load::<usize>(model + 0x3c) };
+        if !accessible(receiver, 0x34, false)
+            || unsafe { load::<usize>(receiver + 0x18) } != model
+            || unsafe { load::<usize>(receiver + 0x2c) } != resource
+            || unsafe { load::<usize>(receiver + 0x30) } != poi
+        {
+            return None;
+        }
+        let index = usize::from(unsafe { load::<u8>(receiver + 6) });
+        if index < 199 {
+            let entry = unsafe { load::<usize>(registry + 8 + index * 4) };
+            if accessible(entry, 0x50, false) {
+                let root = unsafe { load::<usize>(resource + 0x734) };
+                let asset = unsafe { load::<usize>(entry + 0x4c) };
+                if asset == resource || (root != 0 && asset == root) {
+                    let mut name = [0; NAME];
+                    gameplay::copy_name(unsafe { load(entry + 0x34) }, &mut name)?;
+                    let filename = CStr::from_bytes_until_nul(&name).ok()?.to_bytes();
+                    if filename
+                        .get(filename.len().checked_sub(4)?..)?
+                        .eq_ignore_ascii_case(b".gsc")
+                    {
+                        return Some(object_id(
+                            level,
+                            level_resource,
+                            b"gsc-poi",
+                            filename,
+                            ordinal
+                                .to_le_bytes()
+                                .into_iter()
+                                .chain(instance.to_le_bytes()),
+                        ));
+                    }
+                }
+            }
+        }
+        let parent = unsafe { load::<usize>(model + 0x48) };
+        if parent == model {
+            return None;
+        }
+        model = parent;
+    }
+    None
+}
+
 fn record(
     scene: &environment_collision::Scene,
     registry: usize,
@@ -243,6 +327,10 @@ fn record(
             &source.name,
             std::iter::empty(),
         )
+    } else if level == DESTROY_MALEVOLENCE_A
+        && filename.eq_ignore_ascii_case(b"DestroyMalevolence_A_temp.led")
+    {
+        prefab_id(level, registry, filename, owner).unwrap_or(0)
     } else if label.eq_ignore_ascii_case(b"Shiny_S_Crate_2")
         && (filename.eq_ignore_ascii_case(b"Rookies_A_temp.led")
             || filename.eq_ignore_ascii_case(b"CWHub_temp.led"))
