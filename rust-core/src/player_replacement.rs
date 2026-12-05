@@ -2,6 +2,7 @@ use super::{
     COLLIDER, IDENTITY, INVALID, LIMIT, MAX_FILE, Matrix, Model, NONE, SKELETON, UNSUPPORTED,
     multiply, pose_joint,
 };
+use crate::render::{StateBlock, method};
 use crate::{game, gameplay, loader};
 use std::ffi::c_void;
 use std::mem;
@@ -446,12 +447,6 @@ pub(crate) fn draw(device: usize, camera: &[f32; 16]) {
 }
 
 // D3D9 COM methods use the Win32 system calling convention.
-unsafe fn method<F: Copy>(object: usize, index: usize) -> F {
-    let vtable = unsafe { *(object as *const *const usize) };
-    let address = unsafe { *vtable.add(index) };
-    unsafe { mem::transmute_copy(&address) }
-}
-
 unsafe fn upload_base_texture(device: usize, bytes: &[u8]) -> usize {
     let module = unsafe { game::GetModuleHandleA(c"d3dx9_41.dll".as_ptr()) };
     let info = loader::export(module, c"D3DXGetImageInfoFromFileInMemory");
@@ -515,11 +510,9 @@ unsafe fn upload_base_texture(device: usize, bytes: &[u8]) -> usize {
 
 unsafe fn draw_mesh(device: usize, camera: &Matrix, mesh: &Replacement) -> bool {
     unsafe {
-        let create: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 = method(device, 59);
-        let mut block = 0;
-        if create(device, 1, &mut block) < 0 || block == 0 {
+        let Some(block) = StateBlock::capture(device) else {
             return false;
-        }
+        };
         let transform: unsafe extern "system" fn(usize, u32, *const Matrix) -> i32 =
             method(device, 44);
         let fvf: unsafe extern "system" fn(usize, u32) -> i32 = method(device, 89);
@@ -617,11 +610,7 @@ unsafe fn draw_mesh(device: usize, camera: &Matrix, mesh: &Replacement) -> bool 
                 ) >= 0;
             }
         }
-        let apply: unsafe extern "system" fn(usize) -> i32 = method(block, 5);
-        let release: unsafe extern "system" fn(usize) -> u32 = method(block, 2);
-        ok &= apply(block) >= 0;
-        release(block);
-        ok
+        block.restore() && ok
     }
 }
 

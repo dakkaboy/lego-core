@@ -28,6 +28,21 @@ typedef struct LegoMessage {
     void *bytes;
     uint32_t size;
 } LegoMessage;
+enum LegoShaderStage { LEGO_VERTEX_SHADER = 1, LEGO_PIXEL_SHADER = 2 };
+typedef int32_t (__cdecl *LegoShaderDrawV1)(uintptr_t device, void *context);
+typedef struct LegoRenderApiV1 {
+    uint32_t version, size;
+    /* Call within LEGO_SCENE_DRAW. Accepts D3D9 Shader Model 2.0 or 3.0
+       bytecode. The returned COM reference belongs to the caller. */
+    int32_t (__cdecl *create_shader)(uintptr_t device, uint32_t stage,
+                                    const uint32_t *bytecode, uint32_t words,
+                                    uintptr_t *shader);
+    /* Bind both stages for one callback, then restore D3D9 state. Zero selects
+       fixed-function for that stage. Keep the existing render targets. */
+    int32_t (__cdecl *with_shaders)(uintptr_t device, uintptr_t vertex, uintptr_t pixel,
+                                   LegoShaderDrawV1 draw, void *context);
+    void (__cdecl *release_shader)(uintptr_t shader);
+} LegoRenderApiV1;
 typedef struct LegoApiV1 {
     uint32_t version, size;
     int (__cdecl *send)(const char *topic, void *bytes, uint32_t size);
@@ -40,6 +55,7 @@ typedef struct LegoApiV1 {
                                     uint16_t *output, uint32_t capacity);
     const LegoModelApiV1 *model; /* Available if size covers this field. */
     const LegoGameplayApiV1 *gameplay; /* Available if size covers this field. */
+    const LegoRenderApiV1 *render; /* Available if size covers this field. */
 } LegoApiV1;
 /* value is a level id, observed simulation clock, or borrowed D3D9 device
    according to event type. LEGO_BEFORE_PLAYER_INPUT supplies the player slot

@@ -96,6 +96,21 @@ compositing. Use the supplied camera matrix to draw your imported GLB and
 restore the Direct3D state before returning. Both events are local to the
 renderer in co-op.
 
+### Custom shaders
+
+With Enhanced's `LEGO_SCENE_DRAW` event, a mod can draw its own geometry using
+D3D9 vertex and pixel shaders. Check that `api->size` covers `render` and that
+`render->size` covers the functions you call. Compile HLSL to `vs_2_0`,
+`vs_3_0`, `ps_2_0`, or `ps_3_0` bytecode and load it with
+`render->create_shader` during the event. The length is in 32-bit words.
+
+Pass the shader handles and a draw callback to `render->with_shaders`. Inside
+the callback, set your constants, textures and vertex declaration and draw
+into the current scene targets. The SDK restores D3D9 state after the callback.
+Keep the current render targets and avoid resetting the device from the draw
+callback. Release owned shader handles when the mod drops them. Recreate
+handles for a new device. Call these functions on the render thread.
+
 ### Gameplay hooks
 
 Subscribe to `LEGO_SCENE_INSPECT` to read scene objects on the simulation

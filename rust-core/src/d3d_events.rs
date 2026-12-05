@@ -66,7 +66,9 @@ unsafe extern "C" fn lego_core_scene_draw_v1(
         bytes: (&mut scene as *mut SceneDraw).cast(),
         size: mem::size_of::<SceneDraw>() as u32,
     };
-    unsafe { lego_core_events_emit(SCENE_DRAW, device, &message) };
+    crate::render::scene_scope(device, || {
+        unsafe { lego_core_events_emit(SCENE_DRAW, device, &message) };
+    });
 }
 
 static ORIGINAL_CREATE: AtomicUsize = AtomicUsize::new(0);

@@ -21,7 +21,10 @@ pub(crate) struct Api {
     resolve_asset: unsafe extern "C" fn(*const c_char, *const c_char, *mut u16, u32) -> i32,
     model: &'static crate::model::Api,
     gameplay: &'static crate::gameplay::Api,
+    render: &'static crate::render::Api,
 }
+
+const _: () = assert!(std::mem::offset_of!(Api, render) == 24);
 
 pub(crate) type Init = unsafe extern "C" fn(*const Api) -> u32;
 pub(crate) type Callback = unsafe extern "C" fn(u32, usize, *const Message) -> i32;
@@ -33,6 +36,7 @@ static API: Api = Api {
     resolve_asset: crate::assets::resolve,
     model: &crate::model::API,
     gameplay: &crate::gameplay::API,
+    render: &crate::render::API,
 };
 
 struct Listener {
